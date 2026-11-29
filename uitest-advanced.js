@@ -205,7 +205,7 @@ async function run() {
     mk(dir, ids[1], [], 1, crypto.randomBytes(4096).toString('latin1')); mk(dir, ids[2], [], 1, ''); mk(dir, ids[3], [], 1, '{"type":"custom-ti\n' + JSON.stringify(U('After garbage prompt', CWD, ids[3])) + '\n');
     await R(`window.__rej.length = 0`); ok(await safeRefresh('refresh') === 'ok', 'refresh threw'); const t = await titles();
     ok(t.includes('Truncated session prompt') && t.includes('After garbage prompt'), 'titles ' + JSON.stringify(t)); ok(F.every(f => t.includes(f.title)), 'fixtures vanished: ' + JSON.stringify(t));
-    await R(`$('showEmpty').click()`); const all = await titles(); ok(all.length === 5 + 4 && all.filter(x => x === '(empty session)').length === 2, 'with Show empty: ' + JSON.stringify(all)); await R(`$('showEmpty').click()`);
+    const all = await titles(); ok(all.length === 5 + 4 && all.filter(x => x === '(empty session)').length === 2, 'all shown: ' + JSON.stringify(all));
     const u = await R(`ipc.invoke('usage', ${JSON.stringify(path.join(PROJ, dir, ids[0] + '.jsonl'))}).then(r => r.turns, e => 'THROW ' + e.message)`); ok(u === 0, 'usage of truncated file: ' + u);
     await sleep(100); ok(!(await R(`__rej.length`)), 'unhandled rejections: ' + await R(`JSON.stringify(__rej)`)); fs.rmSync(path.join(PROJ, dir), { recursive: true });
   });

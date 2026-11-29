@@ -8,7 +8,7 @@ if (!process.versions.electron) {
   const realFiles = [path.join(REAL, '.claude/settings.json'), path.join(REAL, '.claude-desk.json')];
   const before = realFiles.map(sha);
   const H = fs.mkdtempSync(path.join(os.tmpdir(), 'deskui-')), C = path.join(H, '.claude');
-  fs.mkdirSync(path.join(C, 'sessions'), { recursive: true }); fs.mkdirSync(path.join(C, 'agents'), { recursive: true }); fs.mkdirSync(path.join(C, 'skills'), { recursive: true });
+  fs.mkdirSync(path.join(C, 'sessions'), { recursive: true }); fs.mkdirSync(path.join(C, 'agents'), { recursive: true }); fs.mkdirSync(path.join(C, 'skills'), { recursive: true }); fs.writeFileSync(path.join(C, 'agents', 'demo-agent.md'), '---\nname: demo-agent\ndescription: Does demo things\n---\n');
   fs.copyFileSync(realFiles[0], path.join(C, 'settings.json'));
   if (fs.existsSync(realFiles[1])) fs.copyFileSync(realFiles[1], path.join(H, '.claude-desk.json'));
   { const df = path.join(H, '.claude-desk.json'); let d = {}; try { d = JSON.parse(fs.readFileSync(df, 'utf8')); } catch {} d.view = 'term'; fs.writeFileSync(df, JSON.stringify(d)); } // sandbox copy only: the fake-shell flows type into the terminal; the chat flow switches to chat itself
@@ -64,7 +64,7 @@ async function run() {
 
   await flow('01 load: nothing open/visible by default', async () => {
     const r = JSON.parse(await R(`JSON.stringify({ leaks: [...document.querySelectorAll('[hidden]')].filter(e => getComputedStyle(e).display !== 'none').map(e => e.id || e.tagName),
-      overlays: ['set','menu','panel','rewind'].filter(id => getComputedStyle($(id)).display !== 'none'), empty: getComputedStyle($('empty')).display, terms: document.querySelectorAll('.term').length,
+      overlays: ['set','menu','rewind'].filter(id => getComputedStyle($(id)).display !== 'none'), empty: getComputedStyle($('empty')).display, terms: document.querySelectorAll('.term').length,
       title: $('title').textContent, acct: $('acctMail').textContent, tip: $('tip').textContent.length })`));
     ok(!r.leaks.length, 'hidden elements displayed: ' + r.leaks); ok(!r.overlays.length, 'visible on launch: ' + r.overlays);
     ok(r.empty !== 'none', 'empty state not shown'); ok(r.terms === 0, 'terms on launch ' + r.terms); ok(r.title === 'CC Desk', 'title ' + r.title);
@@ -72,14 +72,13 @@ async function run() {
   });
   await flow('02 sidebar lists fixture sessions with titles', async () => {
     const t = await items(); ok(fixtures.length >= 3, 'only ' + fixtures.length + ' fixtures');
-    ok(t.length === nonEmpty.length, `rows ${t.length} vs expected ${nonEmpty.length}`);
+    ok(t.length === fixtures.length, `rows ${t.length} vs expected ${fixtures.length}`);
     ok(nonEmpty.every(s => t.includes(s.title)), 'titles missing: ' + JSON.stringify(nonEmpty.map(s => s.title).filter(x => !t.includes(x))));
     ok(t.every(x => x.trim()), 'blank title row');
   });
-  await flow('03 Show empty toggle', async () => {
-    await R(`$('showEmpty').click()`); const a = await R(`[$('showEmpty').textContent, document.querySelectorAll('#list .it[data-id]').length]`);
-    ok(a[0] === 'Show less', 'label ' + a[0]); ok(a[1] === fixtures.length, `rows ${a[1]} vs ${fixtures.length}`);
-    await R(`$('showEmpty').click()`); ok(await R(`$('showEmpty').textContent`) === 'Show all', 'label did not revert');
+  await flow('03 Empty + scripted sessions always shown', async () => {
+    const n = await R(`document.querySelectorAll('#list .it[data-id]').length`); ok(n === fixtures.length, `rows ${n} vs ${fixtures.length}`);
+    ok(!(await R(`!!$('showEmpty')`)), 'Show all button still there');
   });
   const S1 = nonEmpty[0], S2 = nonEmpty[1];
   await flow('04 click session opens a tab, empty state hides', async () => {
@@ -140,7 +139,7 @@ async function run() {
     const word = S1.title.split(/\s+/).find(w => w.length > 3) || S1.title; const a = await q(word.toLowerCase());
     ok(a.length >= 1 && a.length <= nonEmpty.length && a.every((_, i) => true), 'filter result ' + a.length); ok(a.some(t => t === S1.title), 'matching session missing for "' + word + '"');
     await q('zzzz-no-such-thing'); ok(await R(`$('list').textContent`) === 'No sessions match', 'no-match text: ' + await R(`$('list').textContent`));
-    ok((await q('')).length === nonEmpty.length, 'clearing search did not restore list');
+    ok((await q('')).length === fixtures.length, 'clearing search did not restore list');
   });
   await flow('11 account menu opens, stays on inside click, closes on outside click / toggle', async () => {
     await R(`$('acct').click()`); ok(await vis('menu'), 'menu did not open'); ok(await R(`$('menuMail').textContent`) === 'test@example.com', 'menu mail');
@@ -154,9 +153,10 @@ async function run() {
     await R(`$('acct').click(); document.querySelector('#menu [data-url]').click()`); ok(!(await vis('menu')), 'menu open after link'); ok(opened.length === 1 && /^https:/.test(opened[0]), 'openExternal ' + opened);
     ok(await R(`window.open('http://example.invalid') === null`), 'window.open not blocked');
   });
-  await flow('12 Agents & skills panel toggles', async () => {
-    await R(`$('extrasBtn').click()`); await sleep(400); ok(await vis('panel'), 'panel not shown'); ok((await R(`$('panel').textContent`)).includes('Agents ('), 'panel empty');
-    await R(`$('extrasBtn').click()`); ok(!(await vis('panel')), 'panel not closed');
+  await flow('12 Agents & skills: no sidebar button or list, shown in Settings', async () => {
+    ok(!(await R(`!!$('extrasBtn')`)), 'button still there'); ok(!(await R(`$('list').textContent.includes('demo-agent')`)), 'listed in sidebar');
+    await R(`openSettings('extras')`); await sleep(600); const t = await R(`$('setPage').textContent`); ok(t.includes('demo-agent') && t.includes('Does demo things'), 'not in Settings: ' + t.slice(0, 120));
+    await R(`openSettings('general')`); await R(`$('set').hidden = true`);
   });
   await flow('13 Cmd+, opens Settings on General with content', async () => {
     await R(`window.dispatchEvent(new KeyboardEvent('keydown', {key:',', metaKey:true, bubbles:true}))`); await sleep(500);
@@ -340,8 +340,7 @@ async function run() {
     fs.writeFileSync(path.join(dir, id(3) + '.jsonl'), [U('Write a handoff note so a fresh session can continue'), U('Build the sushi game')].join('\n') + '\n');
     fs.writeFileSync(path.join(dir, id(4) + '.jsonl'), [U('Write a handoff note so a fresh session can continue')].join('\n') + '\n');
     await R(`refresh()`); await sleep(500); let it = await items();
-    ok(it.includes('Fix the login page'), '/clear named a chat: ' + it.slice(0, 6)); ok(it.includes('Build the sushi game'), 'stock handoff prompt named a chat'); ok(it.includes('Handoff note'), 'handoff-only chat name'); ok(!it.includes('You are an autonomous worker'), 'scripted run should be hidden');
-    await R(`$('showEmpty').click()`); await sleep(300); ok((await items()).includes('You are an autonomous worker'), 'Show all should reveal scripted runs'); await R(`$('showEmpty').click()`); await sleep(200);
+    ok(it.includes('Fix the login page'), '/clear named a chat: ' + it.slice(0, 6)); ok(it.includes('Build the sushi game'), 'stock handoff prompt named a chat'); ok(it.includes('Handoff note'), 'handoff-only chat name'); ok(it.includes('You are an autonomous worker'), 'scripted run should be shown');
     await R(`$('new').click()`); await sleep(400); const k = await R(`active`); ok(await R(`$('title').textContent`) === 'New session', 'starts as New session');
     await R(`tabs[${JSON.stringify(k)}].sessionId = ${JSON.stringify(id(1))}; syncTabTitles()`); await sleep(150); ok(await R(`tabs[${JSON.stringify(k)}].title`) === 'Fix the login page' && await R(`$('title').textContent`) === 'Fix the login page', 'open tab did not take the real title');
     await R(`closeTab(${JSON.stringify(k)})`);
@@ -552,6 +551,13 @@ async function run() {
     ok(await R(`JSON.stringify(tree)`) === saved && await R(`leaves().length`) === 3, 'tree not restored from storage');
     await R(`localStorage.setItem('split', JSON.stringify({ layout: 'grid4', panes: [], ratios: { a: .5, b: .5 } })); loadSplit(); applyLayout()`); await sleep(100);
     ok(await R(`leaves().length === 4 && layout === 'grid4'`), 'old saved layout format not mapped onto the tree');
+    // ★ my layout: right-click saves the shape + ratios, click brings the exact sizes back
+    await R(`document.querySelector('#layouts [data-l="grid4"]').click()`); await sleep(200);
+    await R(`tree.r = [0.3, 0.7]; tree.c[0].r = [0.2, 0.8]; tree.c[1].r = [0.65, 0.35]; applyLayout()`); await sleep(100);
+    await R(`$('mine').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`); await sleep(100);
+    await R(`document.querySelector('#layouts [data-l="one"]').click()`); await sleep(200);
+    await R(`document.querySelector('#layouts [data-l="mine"]').click()`); await sleep(200);
+    ok(await R(`leaves().length === 4 && layout === 'mine' && JSON.stringify([tree.r, tree.c[0].r, tree.c[1].r]) === '[[0.3,0.7],[0.2,0.8],[0.65,0.35]]' && $('mine').classList.contains('on')`), 'star layout did not restore the saved sizes');
     await R(`$('nPanes').value = 5; $('nPanes').dispatchEvent(new Event('change'))`); await sleep(200);
     ok(await R(`leaves().length === 5 && $('nPanes').value === '5' && gridTree(5).c.length === 2 && gridTree(5).c[1].c.length === 2`), 'number box should lay out 5 evenly (3+2) and show 5');
     await R(`$('addPane').click()`); await sleep(100);
@@ -586,11 +592,11 @@ async function run() {
     const r = JSON.parse(await P(`const sw = () => $('side').getBoundingClientRect().width, g = $('sideGrip').getBoundingClientRect(), hit = document.elementFromPoint(g.left + 3, innerHeight / 2) === $('sideGrip');
       const w0 = sw(), t0 = $('terms').getBoundingClientRect().width;
       $('sideGrip').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: w0 })); dispatchEvent(new MouseEvent('mousemove', { clientX: 200 })); dispatchEvent(new MouseEvent('mouseup', {}));
-      const w1 = sw(), t1 = $('terms').getBoundingClientRect().width, saved = localStorage.getItem('sideW'), pl = getComputedStyle($('panel')).left;
+      const w1 = sw(), t1 = $('terms').getBoundingClientRect().width, saved = localStorage.getItem('sideW');
       dispatchEvent(new MouseEvent('mousemove', { clientX: 400 })); const w2 = sw();
-      $('sideGrip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return JSON.stringify({ hit, w0, w1, w2, t0, t1, saved, pl, w3: sw(), fitted: fitted() });`));
+      $('sideGrip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return JSON.stringify({ hit, w0, w1, w2, t0, t1, saved, w3: sw(), fitted: fitted() });`));
     ok(r.hit, 'the grip is covered by something else ' + JSON.stringify(r));
-    ok(r.w0 === 300 && r.w1 === 200 && r.t1 > r.t0 + 90 && r.saved === '200' && r.pl === '200px', 'drag narrower ' + JSON.stringify(r));
+    ok(r.w0 === 300 && r.w1 === 200 && r.t1 > r.t0 + 90 && r.saved === '200', 'drag narrower ' + JSON.stringify(r));
     ok(r.w2 === 200, 'kept resizing after mouseup ' + JSON.stringify(r)); ok(r.w3 === 300 && r.fitted, 'double-click reset / fit ' + JSON.stringify(r));
   });
   await flow('39 model/effort picker: sends the command, holds the Settings default, never types into a question', async () => {

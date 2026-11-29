@@ -101,10 +101,13 @@ ipcMain.on('focus', () => { win.show(); win.focus(); });
 // The app may be launched from inside a Claude Code shell (install.sh --update, a fix session): its CLAUDE* vars
 // (CHILD_SESSION, SESSION_ID...) must not reach tabs, or claude saves no transcript and the chat view stays empty (2026-11-09).
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)));
-ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title) => {
+const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title, prompt) => {
   if (resumeId && !/^[0-9a-f-]{36}$/.test(resumeId)) throw new Error('bad session id');
   // --remote-control: every tab can be picked up from the Claude phone app (Raf 2026-11-06).
-  const cmd = noTok() + 'exec command claude --remote-control' + (resumeId ? ' --resume ' + resumeId : '');
+  // 2026-11-24 auto-handoff: a fresh tab may start with one first message ([chat: name] line + 'Read <handoff>...'), shell-quoted.
+  const first = !resumeId && typeof prompt === 'string' && prompt.length < 2000 && /^\[chat: [^\n\]]{1,80}\]\n/.test(prompt) ? ' ' + shq(prompt) : '';
+  const cmd = noTok() + 'exec command claude --remote-control' + (resumeId ? ' --resume ' + resumeId : '') + first;
   const missing = !require('fs').existsSync(cwd) && cwd; if (missing) cwd = S.HOME;
   const pid = await D.open({ key, shell: process.env.SHELL || '/bin/zsh', args: ['-ilc', cmd], cols, rows, cwd,
     env: { ...cleanEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor' }, meta: { cwd, resumeId, title } });
@@ -144,3 +147,9 @@ ipcMain.on('write', (e, k, d) => live.has(k) && D.write(k, d));
 const sizes = new Map(); // last size each tab asked for, kept even while its pty is starting
 ipcMain.on('resize', (e, k, c, r) => { sizes.set(k, [c, r]); live.has(k) && D.resize(k, c, r); });
 ipcMain.on('kill', (e, k) => live.has(k) && D.kill(k));
+// Auto-handoff (2026-11-24): handoffs that are fully written (file > 200 bytes), not freezing agents, not used, under 12 h old.
+const HG = require('path').join(S.HOME, '.claude/state/handoff-guard.json');
+ipcMain.handle('handoffState', () => { try { const fs = require('fs'), st = JSON.parse(fs.readFileSync(HG, 'utf8'));
+  return Object.entries(st).filter(([, v]) => v && !v.used && v.phase !== 'freezing' && v.file && fs.existsSync(v.file) && fs.statSync(v.file).size > 200 && Date.now() / 1000 - v.ts < 43200)
+    .map(([sid, v]) => ({ sid, cwd: v.cwd, file: v.file, agents: v.agents_file && fs.existsSync(v.agents_file) ? v.agents_file : '' })); } catch { return []; } });
+ipcMain.handle('handoffUsed', (e, file) => new Promise(r => execFile('python3', ['-I', require('path').join(S.HOME, '.claude/hooks/mods/handoff_guard.py'), 'use', String(file)], { timeout: 10000 }, err => r(!err))));

@@ -105,10 +105,12 @@ function togglePin(id) {
 }
 
 function extras() {
-  const ls = (d, fn) => { try { return fs.readdirSync(d).map(fn).filter(Boolean).sort(); } catch { return []; } };
+  const desc = f => { try { const m = fs.readFileSync(f, 'utf8').match(/^description:[ \t]*(?:[>|]-?)?[ \t]*(.*(?:\n[ \t]+.*)*)/m); return m ? m[1].replace(/\s+/g, ' ').replace(/^["']|["']$/g, '').trim() : ''; } catch { return ''; } };
+  const ls = (d, fn) => { try { return fs.readdirSync(d).map(fn).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)); } catch { return []; } };
+  const A = path.join(HOME, '.claude/agents'), K = path.join(HOME, '.claude/skills');
   return {
-    agents: ls(path.join(HOME, '.claude/agents'), n => n.endsWith('.md') && n.slice(0, -3)),
-    skills: ls(path.join(HOME, '.claude/skills'), n => fs.existsSync(path.join(HOME, '.claude/skills', n, 'SKILL.md')) && n),
+    agents: ls(A, n => n.endsWith('.md') && { name: n.slice(0, -3), desc: desc(path.join(A, n)) }),
+    skills: ls(K, n => fs.existsSync(path.join(K, n, 'SKILL.md')) && { name: n, desc: desc(path.join(K, n, 'SKILL.md')) }),
   };
 }
 
