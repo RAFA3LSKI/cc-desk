@@ -484,7 +484,7 @@ function initChat(t, key) {
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
     <div class="cdrops" hidden></div>
-    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
+    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
   const back = document.createElement('button'); back.className = 'tochat'; back.textContent = 'Back to chat'; back.title = 'Show this session as chat (⌘T)'; back.onclick = () => setView(t, 'chat'); t.el.appendChild(back);
@@ -494,6 +494,7 @@ function initChat(t, key) {
   igb.onclick = () => { gal.hidden = !gal.hidden; drawGallery(t); };
   gal.onclick = e => { if (e.target.tagName === 'IMG') { $('lb').querySelector('img').src = e.target.src; $('lb').hidden = false; } };
   t.el.append(igb, gal); t.igBtn = igb; t.gal = gal;
+  setTimeout(() => dictLangUI(), 0); // show the saved dictation language on the new chip (deferred: its consts are defined further down the script)
   Object.assign(t, { backBtn: back, chatEl: c, msgs: c.querySelector('.cmsgs'), col: c.querySelector('.ccol'), ta: c.querySelector('textarea'), live: c.querySelector('.clive'), bgEl: c.querySelector('.cbg'), bg: {}, tools: {},
     ask: c.querySelector('.cask'), dropsEl: c.querySelector('.cdrops'), drops: [], pasted: [], modeEl: c.querySelector('.cpill.mode'), ctok: c.querySelector('.ctok'), chips: {}, chatOff: 0, chatSid: null, group: null });
   const termFocus = t.term.focus.bind(t.term); t.termFocus = termFocus;
@@ -509,13 +510,14 @@ function initChat(t, key) {
   t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; const it = [...e.clipboardData.items].find(i => i.type.startsWith('image/')), f = it && it.getAsFile(); if (f) { t.pasted.push(URL.createObjectURL(f)); drawDrops(t); } t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
     const rm = e.target.closest('[data-rmdrop]'); if (rm) { t.drops.splice(+rm.dataset.rmdrop, 1); drawDrops(t); return; }
-    const d = e.target.closest('[data-now],[data-stop],[data-term],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
+    const d = e.target.closest('[data-now],[data-stop],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
       // ponytail: several queued messages go out together as one; their extra 'pend' bubbles stay until the next reply redraws
       t.col.querySelectorAll('.cnow').forEach(b => b.remove()); ipc.send('write', key, '\x1b'); setTimeout(() => ipc.send('write', key, '\r'), 1500); }
     else if (d.dataset.stop !== undefined) ipc.send('write', key, '\x1b');
     else if (d.dataset.term !== undefined) setView(t, 'term');
+    else if (d.dataset.lang !== undefined) { dictLang = DLANGS[(DLANGS.indexOf(dictLang) + 1) % DLANGS.length]; localStorage.dictLang = dictLang; dictLangUI(); }
     else if (d.classList.contains('cmic')) dictToggle();
     else if (d.classList.contains('csend')) chatSend(t, key);
     else if (d.dataset.esc !== undefined) ipc.send('write', key, '\x1b');
@@ -624,6 +626,8 @@ async function pollChat(t) {
 function chatTick(t) { if (!t || !t.chatEl || t.chatTimer) return; t.chatTimer = setTimeout(() => { t.chatTimer = 0; scanTerm(t); pollChat(t); }, 250); }
 // ---- Dictation (2026-11-30, Raf): ⌘⇧Space or the mic button toggles; text lands in the prompt and is never sent. Local Whisper in main (dictate.js). ----
 const dict = { rec: null, busy: false, key: null, tick: null };
+const DLANGS = ['auto', 'en', 'el'], DLABEL = { auto: 'Auto', en: 'EN', el: 'EL' }; let dictLang = DLANGS.includes(localStorage.dictLang) ? localStorage.dictLang : 'auto';
+const dictLangUI = () => document.querySelectorAll('.clang').forEach(b => { b.textContent = DLABEL[dictLang]; }); // new tabs read the saved choice in initChat
 function dictUI(s, tip) { document.querySelectorAll('.cmic').forEach(b => { b.dataset.s = s; b.title = tip || 'Dictate (⌘⇧Space)'; }); const t = tabs[dict.key]; if (t && t.ta) t.ta.placeholder = tip && s !== 'idle' ? tip : 'Reply to Claude…'; }
 function dictInsert(key, text) {
   const t = tabs[key]; if (!t) return;
@@ -643,7 +647,7 @@ async function dictToggle() {
       clearInterval(dict.tick); dict.rec = null; dict.busy = true; stream.getTracks().forEach(x => x.stop()); dictUI('busy', 'Transcribing…');
       try {
         const ctx = new AudioContext({ sampleRate: 16000 }), buf = await ctx.decodeAudioData(await new Blob(chunks).arrayBuffer()); ctx.close();
-        const text = await ipc.invoke('dictate', buf.getChannelData(0));
+        const text = await ipc.invoke('dictate', buf.getChannelData(0), dictLang);
         if (text && !dict.cancel) dictInsert(dict.key, text); else if (!text) dictUI('busy', 'Heard nothing');
       } catch (e) { dictUI('busy', 'Dictation failed: ' + e.message); await new Promise(r => setTimeout(r, 2500)); }
       dict.busy = false; dict.cancel = false; dictUI('idle');

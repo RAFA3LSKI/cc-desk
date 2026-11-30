@@ -670,6 +670,12 @@ async function run() {
     const s = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}]; return { pasted: t.pasted.length, hid: t.dropsEl.hidden, thumb: !!t.col.querySelector('.cpend-imgs img') }; })())`));
     ok(s.pasted === 0 && s.hid && s.thumb, 'send: chip cleared, thumbnail in bubble ' + JSON.stringify(s));
   });
+  await flow('43 dictation language chip: Auto → EN → EL → Auto and the choice is saved', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`); await sleep(100);
+    const seq = JSON.parse(await R(`JSON.stringify((() => { const c = tabs[${key}].chatEl.querySelector('.clang'), out = [c.textContent]; for (let i = 0; i < 3; i++) { c.click(); out.push(c.textContent); } return { out, saved: localStorage.dictLang }; })())`));
+    ok(seq.out.join() === 'Auto,EN,EL,Auto' && seq.saved === 'auto', 'language chip cycle ' + JSON.stringify(seq));
+  });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);
   answerQuit(bad);
