@@ -162,9 +162,17 @@
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
   .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; margin-bottom:4px; }
   .cpill.mode { color:var(--accent); border-color:#4a3a28; cursor:default; }
+  .cmic { width:28px; height:28px; border-radius:50%; background:none; border:1px solid var(--line); color:var(--dim); padding:0; flex:none; display:grid; place-items:center; }
+  .cmic:hover { color:var(--text); }
+  .cmic[data-s=rec] { background:#c0392b; border-color:#c0392b; color:#fff; animation:micpulse 1.2s ease-in-out infinite; }
+  .cmic[data-s=busy] { opacity:.5; }
+  @keyframes micpulse { 50% { box-shadow:0 0 0 5px rgba(192,57,43,.25); } }
   .csend { width:28px; height:28px; border-radius:50%; background:var(--accent); border:0; color:#1d1408; font-weight:700; text-align:center; padding:0; flex:none; }
   .csend:hover { background:var(--accent); filter:brightness(1.08); }
   .tochat { position:absolute; top:4px; right:10px; z-index:6; font-size:12px; border-radius:999px; padding:3px 12px; background:var(--accent); border-color:var(--accent); color:#1d1408; font-weight:600; text-align:center; }
+  .igbtn { position:absolute; top:4px; right:120px; z-index:7; font-size:12px; border-radius:999px; padding:3px 12px; }
+  .igal { position:absolute; top:34px; right:10px; z-index:8; width:230px; max-height:70%; overflow-y:auto; background:var(--side); border:1px solid var(--line); border-radius:10px; padding:8px; }
+  .igal figure { margin:0 0 10px; } .igal img { width:100%; border-radius:6px; cursor:zoom-in; display:block; } .igal figcaption { color:var(--dim); font-size:11px; margin-top:2px; }
   .tochat:hover { background:var(--accent); filter:brightness(1.08); }
   .ctok { color:var(--dim); font-size:11px; text-align:right; margin-top:-4px; font-variant-numeric:tabular-nums; }
 </style></head>
@@ -297,10 +305,15 @@ async function refreshLive() {
 // Images in the chat (screenshots you paste, images Claude opens) show as small thumbnails on their own line in the terminal.
 // Claude Code only prints "[Image #1]" or the file name there, so the image data comes from the transcript (2 s live poll)
 // and drawn over that line (works in Claude's fullscreen mode too), following it as the screen redraws or scrolls.
+function drawGallery(t) {
+  if (!t.igBtn) return; const n = (t.imgs || []).length;
+  t.igBtn.hidden = !n; t.igBtn.textContent = 'Images (' + n + ')'; if (!n) t.gal.hidden = true; if (t.gal.hidden) return;
+  t.gal.innerHTML = [...t.imgs].reverse().map(m => `<figure><img src="${m.src}"><figcaption>${m.opened ? 'Opened by Claude' : 'Sent by you'}${m.hint ? ' · ' + esc(m.hint) : ''}</figcaption></figure>`).join('');
+}
 async function pollImages() {
   for (const t of Object.values(tabs)) {
     if (t.imgBusy || !t.sessionId) continue;
-    if (t.imgSid !== t.sessionId) { t.imgSid = t.sessionId; t.imgOff = 0; t.imgs = []; placeImages(t); } // /clear: new chat, no old images
+    if (t.imgSid !== t.sessionId) { t.imgSid = t.sessionId; t.imgOff = 0; t.imgs = []; placeImages(t); drawGallery(t); } // /clear: new chat, no old images
     t.imgBusy = true;
     try {
       const sid = t.sessionId, r = await ipc.invoke('images', sid, t.imgOff || 0);
@@ -308,7 +321,7 @@ async function pollImages() {
       t.imgOff = r.next; if (!r.imgs.length) continue;
       t.imgs.push(...r.imgs.map(m => ({ src: `data:${m.mime};base64,${m.data}`, hint: m.hint, opened: m.opened })));
       t.imgs = t.imgs.slice(-60); // ponytail: last 60 per tab kept in memory
-      placeImages(t);
+      placeImages(t); drawGallery(t);
     } catch {} finally { t.imgBusy = false; }
   }
 }
@@ -466,10 +479,16 @@ function initChat(t, key) {
   c.innerHTML = `<div class="cmsgs"><div class="ccol"><div class="cempty">Type below to talk to Claude. ⌘T shows the terminal.</div></div></div>
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
-    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><button class="csend" title="Send (Enter)">↑</button></div>
+    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
   const back = document.createElement('button'); back.className = 'tochat'; back.textContent = 'Back to chat'; back.title = 'Show this session as chat (⌘T)'; back.onclick = () => setView(t, 'chat'); t.el.appendChild(back);
+  // Images button + gallery: every image in THIS session (pasted/dropped by you, opened by Claude), newest first, click to enlarge.
+  const igb = document.createElement('button'); igb.className = 'igbtn'; igb.hidden = true; igb.title = 'Images in this session';
+  const gal = document.createElement('div'); gal.className = 'igal'; gal.hidden = true;
+  igb.onclick = () => { gal.hidden = !gal.hidden; drawGallery(t); };
+  gal.onclick = e => { if (e.target.tagName === 'IMG') { $('lb').querySelector('img').src = e.target.src; $('lb').hidden = false; } };
+  t.el.append(igb, gal); t.igBtn = igb; t.gal = gal;
   Object.assign(t, { backBtn: back, chatEl: c, msgs: c.querySelector('.cmsgs'), col: c.querySelector('.ccol'), ta: c.querySelector('textarea'), live: c.querySelector('.clive'), bgEl: c.querySelector('.cbg'), bg: {}, tools: {},
     ask: c.querySelector('.cask'), modeEl: c.querySelector('.cpill.mode'), ctok: c.querySelector('.ctok'), chips: {}, chatOff: 0, chatSid: null, group: null });
   const termFocus = t.term.focus.bind(t.term); t.termFocus = termFocus;
@@ -482,15 +501,16 @@ function initChat(t, key) {
     else if (e.key === 'Escape' && t.live && !t.live.hidden) { e.preventDefault(); ipc.send('write', key, '\x1b'); }
     else if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ipc.send('write', key, '\x1b[Z'); } // cycle mode, as in the terminal
   });
-  t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.ta.placeholder = 'Image added. Type your message…'; } });
+  t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
-    const d = e.target.closest('[data-now],[data-stop],[data-term],.csend,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
+    const d = e.target.closest('[data-now],[data-stop],[data-term],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
       // ponytail: several queued messages go out together as one; their extra 'pend' bubbles stay until the next reply redraws
       t.col.querySelectorAll('.cnow').forEach(b => b.remove()); ipc.send('write', key, '\x1b'); setTimeout(() => ipc.send('write', key, '\r'), 1500); }
     else if (d.dataset.stop !== undefined) ipc.send('write', key, '\x1b');
     else if (d.dataset.term !== undefined) setView(t, 'term');
+    else if (d.classList.contains('cmic')) dictToggle();
     else if (d.classList.contains('csend')) chatSend(t, key);
     else if (d.dataset.esc !== undefined) ipc.send('write', key, '\x1b');
     else if (d.dataset.typesend !== undefined) typeAnswer(t, key);
@@ -517,13 +537,13 @@ function typeAnswer(t, key) {
   t.ask.hidden = true; t.menuSig = null;
 }
 function chatSend(t, key) {
-  const text = t.ta.value; if (!text.trim()) return;
-  t.ta.value = ''; t.ta.placeholder = 'Reply to Claude…';
+  const text = t.ta.value; if (!text.trim() && !t.attach) return; // a pasted image alone can be sent with just Enter
+  t.ta.value = ''; t.ta.placeholder = 'Reply to Claude…'; t.attach = false;
   // Sent as one bracketed paste, then Enter on its own: typed-fast text plus Enter in one burst counts as a paste and the Enter is swallowed.
-  ipc.send('write', key, '\x1b[200~' + text + '\x1b[201~');
+  if (text) ipc.send('write', key, '\x1b[200~' + text + '\x1b[201~');
   setTimeout(() => ipc.send('write', key, '\r'), 150);
   // Show it at once as a normal bubble; the transcript copy replaces it when Claude takes it in (queued messages wait).
-  if (!text.startsWith('/') && !t.menu) { const d = document.createElement('div'); d.className = 'cme pend'; d.dataset.text = text.trim(); d.textContent = text; d.insertAdjacentHTML('beforeend', '<button class="cbtn cnow" data-now title="Stop Claude and send this now">Send now</button>'); t.col.appendChild(d); }
+  if (text.trim() && !text.startsWith('/') && !t.menu) { const d = document.createElement('div'); d.className = 'cme pend'; d.dataset.text = text.trim(); d.textContent = text; d.insertAdjacentHTML('beforeend', '<button class="cbtn cnow" data-now title="Stop Claude and send this now">Send now</button>'); t.col.appendChild(d); }
   if (text.startsWith('/') && !KEEP_IN_CHAT.test(text.trim())) setView(t, 'term');
   t.msgs.scrollTop = t.msgs.scrollHeight;
 }
@@ -594,6 +614,40 @@ async function pollChat(t) {
   } catch {} finally { t.chatBusy = false; }
 }
 function chatTick(t) { if (!t || !t.chatEl || t.chatTimer) return; t.chatTimer = setTimeout(() => { t.chatTimer = 0; scanTerm(t); pollChat(t); }, 250); }
+// ---- Dictation (2026-11-30, Raf): ⌘⇧Space or the mic button toggles; text lands in the prompt and is never sent. Local Whisper in main (dictate.js). ----
+const dict = { rec: null, busy: false, key: null, tick: null };
+function dictUI(s, tip) { document.querySelectorAll('.cmic').forEach(b => { b.dataset.s = s; b.title = tip || 'Dictate (⌘⇧Space)'; }); const t = tabs[dict.key]; if (t && t.ta) t.ta.placeholder = tip && s !== 'idle' ? tip : 'Reply to Claude…'; }
+function dictInsert(key, text) {
+  const t = tabs[key]; if (!t) return;
+  if (t.mode === 'chat') { const v = t.ta.value; t.ta.value = v + (v && !/\s$/.test(v) ? ' ' : '') + text; t.ta.dispatchEvent(new Event('input')); t.ta.focus(); }
+  else ipc.send('write', key, '\x1b[200~' + text + '\x1b[201~');
+}
+ipc.on('dictProgress', (e, p) => dict.busy && dictUI('busy', `Downloading speech model (once): ${p}%`));
+async function dictToggle() {
+  if (dict.rec) { dict.rec.stop(); return; } // second press = stop and transcribe
+  if (dict.busy || !active || !tabs[active]) return;
+  dict.key = active; dict.busy = true;
+  try {
+    if (!await ipc.invoke('micAccess')) throw new Error('Microphone blocked: allow it in System Settings > Privacy & Security > Microphone');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }), chunks = [], rec = new MediaRecorder(stream), t0 = Date.now();
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = async () => {
+      clearInterval(dict.tick); dict.rec = null; dict.busy = true; stream.getTracks().forEach(x => x.stop()); dictUI('busy', 'Transcribing…');
+      try {
+        const ctx = new AudioContext({ sampleRate: 16000 }), buf = await ctx.decodeAudioData(await new Blob(chunks).arrayBuffer()); ctx.close();
+        const text = await ipc.invoke('dictate', buf.getChannelData(0));
+        if (text && !dict.cancel) dictInsert(dict.key, text); else if (!text) dictUI('busy', 'Heard nothing');
+      } catch (e) { dictUI('busy', 'Dictation failed: ' + e.message); await new Promise(r => setTimeout(r, 2500)); }
+      dict.busy = false; dict.cancel = false; dictUI('idle');
+    };
+    dict.cancel = false; dict.rec = rec; dict.busy = false; rec.start();
+    dict.tick = setInterval(() => dictUI('rec', `Listening ${Math.round((Date.now() - t0) / 1000)}s… ⌘⇧Space to finish, Esc to cancel`), 500); dictUI('rec', 'Listening… ⌘⇧Space to finish, Esc to cancel');
+  } catch (e) { dictUI('busy', e.message); await new Promise(r => setTimeout(r, 3000)); dict.busy = false; dictUI('idle'); }
+}
+window.addEventListener('keydown', e => {
+  if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.code === 'Space') { e.preventDefault(); e.stopPropagation(); dictToggle(); }
+  else if (e.key === 'Escape' && dict.rec) { e.stopPropagation(); dict.cancel = true; dict.rec.stop(); }
+}, true);
 window.addEventListener('keydown', e => { if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 't' && tabs[active]) { e.preventDefault(); e.stopPropagation(); const t = tabs[active]; setView(t, t.mode === 'chat' ? 'term' : 'chat'); } }, true);
 
 // Sessions that kept running while the app was closed come back as tabs.
@@ -869,7 +923,10 @@ $('terms').addEventListener('drop', e => {
   e.preventDefault(); if (!active) return;
   const { webUtils } = require('electron');
   const paths = [...e.dataTransfer.files].map(f => webUtils.getPathForFile(f)).filter(p => p && !/[\x00-\x1f\x7f]/.test(p)); // no control chars: a newline would submit
-  if (paths.length) { ipc.send('write', active, paths.map(p => "'" + p.replace(/'/g, "'\\''") + "'").join(' ') + ' '); tabs[active].term.focus(); }
+  if (!paths.length) return;
+  const q = paths.map(p => "'" + p.replace(/'/g, "'\\''") + "'").join(' ') + ' ', t = tabs[active];
+  if (t.mode === 'chat') { const v = t.ta.value; t.ta.value = v + (v && !/\s$/.test(v) ? ' ' : '') + q; t.ta.dispatchEvent(new Event('input')); t.ta.focus(); } // chat view: the names land in the box, Enter sends them
+  else { ipc.send('write', active, q); t.term.focus(); }
 });
 
 const tips = [

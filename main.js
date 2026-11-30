@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, screen, systemPreferences } = require('electron');
 const ptyd = require('./ptyd');
 const S = require('./sessions');
 const ST = require('./settings');
@@ -50,6 +50,9 @@ app.on('before-quit', e => {
   if (r === 2) { e.preventDefault(); quitOK = true; D.stopAll().finally(() => app.quit()); }
 });
 
+// Dictation: the page records, this transcribes locally (dictate.js). micAccess asks macOS for the mic once.
+ipcMain.handle('micAccess', async () => { const s = systemPreferences.getMediaAccessStatus('microphone'); return s === 'granted' || (s === 'not-determined' && await systemPreferences.askForMediaAccess('microphone')); });
+ipcMain.handle('dictate', (e, audio) => require('./dictate').transcribe(audio, p => p.status === 'progress' && toWin('dictProgress', Math.round(p.progress || 0))));
 ipcMain.handle('list', (e, limit) => S.list(limit));
 ipcMain.handle('live', () => S.live());
 ipcMain.handle('usage', (e, f) => S.usage(f));
