@@ -479,6 +479,20 @@ async function run() {
     const drag = (el, x0, y0, x1, y1) => { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: x0, clientY: y0 })); window.dispatchEvent(new MouseEvent('mousemove', { clientX: (x0 + x1) / 2, clientY: (y0 + y1) / 2 }));
       window.dispatchEvent(new MouseEvent('mousemove', { clientX: x1, clientY: y1 })); window.dispatchEvent(new MouseEvent('mouseup', { clientX: x1, clientY: y1 })); };`;
   const P = js => R(`(() => { ${PT} ${js} })()`);
+  await flow('32c chat view: Images button + gallery per session, Enter alone sends a pasted image', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`);
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    ok(await R(`tabs[${key}].igBtn.hidden`), 'Images button should hide when the session has no images');
+    await R(`(() => { const t = tabs[${key}]; t.imgs = [{ src: '${png}', hint: 'a.png', opened: true }, { src: '${png}', hint: '[Image #1]', opened: false }]; drawGallery(t); t.igBtn.click(); })()`);
+    const g = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}]; return { btn: t.igBtn.textContent, hid: t.igBtn.hidden, open: !t.gal.hidden, caps: [...t.gal.querySelectorAll('figcaption')].map(x => x.textContent) }; })())`));
+    ok(!g.hid && g.btn === 'Images (2)' && g.open && g.caps[0].startsWith('Sent by you') && g.caps[1].startsWith('Opened by Claude'), 'gallery: ' + JSON.stringify(g));
+    await R(`tabs[${key}].gal.querySelector('img').click()`); ok(await R(`!$('lb').hidden`), 'click on a gallery image did not enlarge it'); await R(`$('lb').hidden = true`);
+    await R(`(() => { const t = tabs[${key}]; t.attach = true; t.ta.value = ''; t.ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`); await sleep(700);
+    ok(await R(`tabs[${key}].attach === false`), 'Enter on an empty box with a pasted image did not send');
+    await R(`(() => { const t = tabs[${key}]; t.ta.value = ''; t.ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`);
+    ok(await R(`tabs[${key}].ta.value === ''`), 'empty Enter with nothing attached should do nothing');
+  });
   await flow('33 drag tabs: a pane head onto another pane swaps them, a sidebar tab onto a pane edge splits only that pane', async () => {
     while (await R(`Object.keys(tabs).length`) < 3) { await R(`$('new').click()`); await sleep(300); }
     await R(`document.querySelector('#layouts [data-l="cols2"]').click()`); await sleep(200);
@@ -629,6 +643,33 @@ async function run() {
     ok(await R(`Object.keys(tabs).length`) === n, 'Cancel lost tabs');
   });
   console.log('\n=== UITEST RESULTS ===');
+  await flow('41 drop an image on the chat: thumbnail chip, non-image stays a path, remove works, send goes out as paths', async () => {
+    const png = path.join(os.homedir(), 'drop pic.png'), txt = path.join(os.homedir(), 'notes.txt');
+    fs.writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')); fs.writeFileSync(txt, 'x');
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`);
+    await R(`dropPaths([${JSON.stringify(png)}, ${JSON.stringify(txt)}])`); await sleep(300);
+    const a = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}]; return { drops: t.drops.length, chips: t.dropsEl.querySelectorAll('img').length, shown: !t.dropsEl.hidden, src: (t.dropsEl.querySelector('img') || {}).src, ta: t.ta.value }; })())`));
+    ok(a.drops === 1 && a.chips === 1 && a.shown && /^file:\/\/.*drop%20pic\.png$/.test(a.src), 'image chip ' + JSON.stringify(a));
+    ok(a.ta.includes('notes.txt') && !a.ta.includes('drop pic'), 'non-image should be a path in the box, image should not ' + JSON.stringify(a));
+    await R(`tabs[${key}].dropsEl.querySelector('[data-rmdrop]').click()`); await sleep(100);
+    ok(await R(`tabs[${key}].drops.length === 0 && tabs[${key}].dropsEl.hidden`), 'remove (x) did not clear the chip');
+    await R(`(() => { const t = tabs[${key}]; t.ta.value = ''; dropPaths([${JSON.stringify(png)}]); t.ta.value = 'look'; chatSend(t, ${key}); })()`); await sleep(800);
+    const s = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}], b = t.term.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true) + '\\n'; return { s, drops: t.drops.length, hid: t.dropsEl.hidden, thumb: !!t.col.querySelector('.cpend-imgs img') }; })())`));
+    ok(s.s.includes("drop pic.png' look") && s.drops === 0 && s.hid && s.thumb, 'send: paths + text reach the pty, chip cleared, thumbnail in the bubble ' + JSON.stringify({ ...s, s: s.s.slice(-200) }));
+  });
+  await flow('42 paste an image into the chat: thumbnail chip (no remove button), cleared and shown in the bubble on send', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`);
+    const a = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}], dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0))], 'x.png', { type: 'image/png' }));
+      t.ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      return { pasted: t.pasted.length, chips: t.dropsEl.querySelectorAll('img').length, x: t.dropsEl.querySelectorAll('button').length, shown: !t.dropsEl.hidden, attach: t.attach }; })())`));
+    ok(a.pasted === 1 && a.chips === 1 && a.x === 0 && a.shown && a.attach, 'paste chip ' + JSON.stringify(a));
+    await R(`(() => { const t = tabs[${key}]; t.ta.value = 'see this'; chatSend(t, ${key}); })()`); await sleep(500);
+    const s = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}]; return { pasted: t.pasted.length, hid: t.dropsEl.hidden, thumb: !!t.col.querySelector('.cpend-imgs img') }; })())`));
+    ok(s.pasted === 0 && s.hid && s.thumb, 'send: chip cleared, thumbnail in bubble ' + JSON.stringify(s));
+  });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);
   answerQuit(bad);

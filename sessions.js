@@ -28,8 +28,8 @@ function meta(f) {
   if (st.size > CHUNK && !head.includes('\n')) head = chunk(f, 0, Math.min(st.size, 8 * 1024 * 1024)); // huge first prompt: read to the first newline
   const rows = [...parse(head), ...(st.size > CHUNK ? parse(chunk(f, st.size - CHUNK, CHUNK)) : [])];
   if (st.size > CHUNK && st.size <= 256 * 1024 * 1024) {
-    const b = fs.readFileSync(f), key = '"type":"custom-title"';
-    for (let i = b.lastIndexOf(key); i >= 0; i = b.lastIndexOf(key, i - 1)) {
+    const b = fs.readFileSync(f), keys = ['"type":"custom-title"', '"type": "custom-title"'], last = (from) => Math.max(...keys.map((k) => (from === undefined ? b.lastIndexOf(k) : b.lastIndexOf(k, from))));
+    for (let i = last(); i >= 0; i = last(i - 1)) { // both spellings: hook-written lines used to have spaces
       const s = b.lastIndexOf('\n', i) + 1, e = b.indexOf('\n', i), l = parse(b.toString('utf8', s, e < 0 ? b.length : e))[0];
       if (l && l.type === 'custom-title') { rows.push(l); break; }
       if (i === 0) break;

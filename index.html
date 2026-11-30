@@ -162,6 +162,10 @@
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
   .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; margin-bottom:4px; }
   .cpill.mode { color:var(--accent); border-color:#4a3a28; cursor:default; }
+  .cdrops { display:flex; flex-wrap:wrap; gap:8px; padding:0 4px 8px; }
+  .cdrop { position:relative; } .cdrop img { height:64px; max-width:120px; object-fit:cover; border-radius:10px; border:1px solid var(--line); display:block; }
+  .cdrop button { position:absolute; top:-6px; right:-6px; width:18px; height:18px; border-radius:50%; border:0; background:#3a3935; color:var(--text); font-size:11px; line-height:18px; padding:0; cursor:pointer; }
+  .cpend-imgs { display:flex; gap:6px; margin-top:6px; } .cpend-imgs img { height:56px; border-radius:8px; }
   .cmic { width:28px; height:28px; border-radius:50%; background:none; border:1px solid var(--line); color:var(--dim); padding:0; flex:none; display:grid; place-items:center; }
   .cmic:hover { color:var(--text); }
   .cmic[data-s=rec] { background:#c0392b; border-color:#c0392b; color:#fff; animation:micpulse 1.2s ease-in-out infinite; }
@@ -479,6 +483,7 @@ function initChat(t, key) {
   c.innerHTML = `<div class="cmsgs"><div class="ccol"><div class="cempty">Type below to talk to Claude. ⌘T shows the terminal.</div></div></div>
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
+    <div class="cdrops" hidden></div>
     <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
@@ -490,7 +495,7 @@ function initChat(t, key) {
   gal.onclick = e => { if (e.target.tagName === 'IMG') { $('lb').querySelector('img').src = e.target.src; $('lb').hidden = false; } };
   t.el.append(igb, gal); t.igBtn = igb; t.gal = gal;
   Object.assign(t, { backBtn: back, chatEl: c, msgs: c.querySelector('.cmsgs'), col: c.querySelector('.ccol'), ta: c.querySelector('textarea'), live: c.querySelector('.clive'), bgEl: c.querySelector('.cbg'), bg: {}, tools: {},
-    ask: c.querySelector('.cask'), modeEl: c.querySelector('.cpill.mode'), ctok: c.querySelector('.ctok'), chips: {}, chatOff: 0, chatSid: null, group: null });
+    ask: c.querySelector('.cask'), dropsEl: c.querySelector('.cdrops'), drops: [], pasted: [], modeEl: c.querySelector('.cpill.mode'), ctok: c.querySelector('.ctok'), chips: {}, chatOff: 0, chatSid: null, group: null });
   const termFocus = t.term.focus.bind(t.term); t.termFocus = termFocus;
   t.term.focus = () => t.mode === 'chat' ? t.ta.focus() : termFocus(); // every existing "focus the session" call lands in the right place
   // Grows with the text up to ~45% of the pane; the scrollbar only shows once lines are hidden.
@@ -501,8 +506,9 @@ function initChat(t, key) {
     else if (e.key === 'Escape' && t.live && !t.live.hidden) { e.preventDefault(); ipc.send('write', key, '\x1b'); }
     else if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ipc.send('write', key, '\x1b[Z'); } // cycle mode, as in the terminal
   });
-  t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
+  t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; const it = [...e.clipboardData.items].find(i => i.type.startsWith('image/')), f = it && it.getAsFile(); if (f) { t.pasted.push(URL.createObjectURL(f)); drawDrops(t); } t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
+    const rm = e.target.closest('[data-rmdrop]'); if (rm) { t.drops.splice(+rm.dataset.rmdrop, 1); drawDrops(t); return; }
     const d = e.target.closest('[data-now],[data-stop],[data-term],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
@@ -537,13 +543,15 @@ function typeAnswer(t, key) {
   t.ask.hidden = true; t.menuSig = null;
 }
 function chatSend(t, key) {
-  const text = t.ta.value; if (!text.trim() && !t.attach) return; // a pasted image alone can be sent with just Enter
+  const typed = t.ta.value, imgs = t.drops.splice(0), pastedImgs = t.pasted.splice(0); if (!typed.trim() && !t.attach && !imgs.length) return; // a pasted/dropped image alone can be sent with just Enter
+  const text = (imgs.length ? imgs.map(shq).join(' ') + (typed ? ' ' : '') : '') + typed; // dropped images go as their paths: Claude turns them into real [Image #N] attachments
+  drawDrops(t);
   t.ta.value = ''; t.ta.placeholder = 'Reply to Claude…'; t.attach = false;
   // Sent as one bracketed paste, then Enter on its own: typed-fast text plus Enter in one burst counts as a paste and the Enter is swallowed.
   if (text) ipc.send('write', key, '\x1b[200~' + text + '\x1b[201~');
   setTimeout(() => ipc.send('write', key, '\r'), 150);
   // Show it at once as a normal bubble; the transcript copy replaces it when Claude takes it in (queued messages wait).
-  if (text.trim() && !text.startsWith('/') && !t.menu) { const d = document.createElement('div'); d.className = 'cme pend'; d.dataset.text = text.trim(); d.textContent = text; d.insertAdjacentHTML('beforeend', '<button class="cbtn cnow" data-now title="Stop Claude and send this now">Send now</button>'); t.col.appendChild(d); }
+  if (text.trim() && !text.startsWith('/') && !t.menu) { const d = document.createElement('div'); d.className = 'cme pend'; d.dataset.text = text.trim(); d.textContent = typed; if (imgs.length || pastedImgs.length) d.insertAdjacentHTML('beforeend', '<div class="cpend-imgs">' + pastedImgs.map(u => `<img src="${u}">`).join('') + imgs.map(p => `<img src="${fileUrl(p)}">`).join('') + '</div>'); d.insertAdjacentHTML('beforeend', '<button class="cbtn cnow" data-now title="Stop Claude and send this now">Send now</button>'); t.col.appendChild(d); }
   if (text.startsWith('/') && !KEEP_IN_CHAT.test(text.trim())) setView(t, 'term');
   t.msgs.scrollTop = t.msgs.scrollHeight;
 }
@@ -919,14 +927,28 @@ $('tip').addEventListener('click', async e => {
   if (r === 'later') e.target.textContent = 'Install & restart'; else if (r) $('tip').textContent = 'Update ' + r;
 });
 $('terms').addEventListener('dragover', e => e.preventDefault());
+const shq = p => "'" + p.replace(/'/g, "'\\''") + "'", fileUrl = p => 'file://' + encodeURI(p).replace(/#/g, '%23').replace(/\?/g, '%3F');
+function drawDrops(t) {
+  t.dropsEl.hidden = !t.drops.length && !t.pasted.length;
+  // Pasted images are already in Claude's prompt (⌘V was forwarded), so their chips are display-only: no ✕.
+  t.dropsEl.innerHTML = t.pasted.map(u => `<div class="cdrop" title="Pasted image"><img src="${u}"></div>`).join('') + t.drops.map((p, i) => `<div class="cdrop" title="${p.replace(/"/g, '&quot;')}"><img src="${fileUrl(p)}"><button data-rmdrop="${i}" aria-label="Remove">✕</button></div>`).join('');
+}
+// Dropped files: in chat view an image becomes a thumbnail chip (sent as a real image attachment); anything else lands in the box as its path.
+function dropPaths(paths) {
+  const t = tabs[active]; if (!t || !paths.length) return;
+  const isImg = p => /\.(png|jpe?g|gif|webp|bmp)$/i.test(p), rest = t.mode === 'chat' ? paths.filter(p => !isImg(p)) : paths;
+  if (t.mode === 'chat') { paths.filter(isImg).forEach(p => !t.drops.includes(p) && t.drops.push(p)); drawDrops(t); }
+  if (rest.length) {
+    const q = rest.map(shq).join(' ') + ' ';
+    if (t.mode === 'chat') { const v = t.ta.value; t.ta.value = v + (v && !/\s$/.test(v) ? ' ' : '') + q; t.ta.dispatchEvent(new Event('input')); }
+    else { ipc.send('write', active, q); t.term.focus(); return; }
+  }
+  if (t.mode === 'chat') t.ta.focus();
+}
 $('terms').addEventListener('drop', e => {
   e.preventDefault(); if (!active) return;
   const { webUtils } = require('electron');
-  const paths = [...e.dataTransfer.files].map(f => webUtils.getPathForFile(f)).filter(p => p && !/[\x00-\x1f\x7f]/.test(p)); // no control chars: a newline would submit
-  if (!paths.length) return;
-  const q = paths.map(p => "'" + p.replace(/'/g, "'\\''") + "'").join(' ') + ' ', t = tabs[active];
-  if (t.mode === 'chat') { const v = t.ta.value; t.ta.value = v + (v && !/\s$/.test(v) ? ' ' : '') + q; t.ta.dispatchEvent(new Event('input')); t.ta.focus(); } // chat view: the names land in the box, Enter sends them
-  else { ipc.send('write', active, q); t.term.focus(); }
+  dropPaths([...e.dataTransfer.files].map(f => webUtils.getPathForFile(f)).filter(p => p && !/[\x00-\x1f\x7f]/.test(p))); // no control chars: a newline would submit
 });
 
 const tips = [
