@@ -37,8 +37,9 @@ const tests = {
     for (const k of keep) assert(out.includes(k), 'wrongly redacted: ' + k + '\n' + out);
   },
   'real secrets are still removed'() {
-    const secrets = ['sk-ant-api03-AbCd1234EfGh5678IjKl9012MnOp', 'ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8', 'AIzaSyD4x8Qw2Er5Ty7Ui9Op1As3Df6Gh8Jk0Lz', 'Ab1'.repeat(9) + '.FILLER.' + 'cD2'.repeat(11), // bot-token shape, built here so no token-like text sits in the file
-'a3f9c1e7b2d84f60a1c5e9b7d3f2a8c4', 'xoxb-1234567890-0987654321-AbCdEfGhIjKl'];
+    // Key shapes are built here from filler, so no key-like text sits in the file for secret scanners to flag.
+    const fill = n => 'Fill3r'.repeat(n);
+    const secrets = ['sk-ant-' + fill(5), 'ghp_' + fill(6), 'AIza' + fill(6), fill(5) + '.FILLER.' + fill(6), 'a3f9c1e7'.repeat(4), 'xoxb-' + '1234567890-' + fill(4)];
     const out = run(user({ '.claude/CLAUDE.md': secrets.map(s => 'use ' + s + ' here').join('\n') }), 'anything at all');
     for (const s of secrets) assert(!out.includes(s.slice(-14)), 'leaked ' + s + '\n' + out);
   },
