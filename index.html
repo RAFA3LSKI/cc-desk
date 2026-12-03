@@ -159,6 +159,7 @@
   .ccomp { border:1px solid var(--line); background:var(--raise); border-radius:16px; padding:7px 8px 7px 14px; display:flex; align-items:flex-end; gap:8px; }
   .ccomp:focus-within { border-color:#4a3a28; }
   .ccomp textarea { flex:1; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 0; overflow-y:hidden; }
+  body.noenh .cenh { display:none; }
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
   .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; margin-bottom:4px; }
   .cpill.mode { color:var(--accent); border-color:#4a3a28; cursor:default; }
@@ -178,6 +179,10 @@
   .igal { position:absolute; top:34px; right:10px; z-index:8; width:230px; max-height:70%; overflow-y:auto; background:var(--side); border:1px solid var(--line); border-radius:10px; padding:8px; }
   .igal figure { margin:0 0 10px; } .igal img { width:100%; border-radius:6px; cursor:zoom-in; display:block; } .igal figcaption { color:var(--dim); font-size:11px; margin-top:2px; }
   .tochat:hover { background:var(--accent); filter:brightness(1.08); }
+  .fbar { position:absolute; top:6px; right:14px; z-index:20; display:flex; align-items:center; gap:6px; background:#26272c; border:1px solid var(--line); border-radius:10px; padding:4px 6px 4px 10px; box-shadow:0 4px 16px #0008; font:12px -apple-system, system-ui, sans-serif; }
+  .fbar[hidden] { display:none; } .fbar input { width:190px; background:transparent; border:0; outline:0; color:inherit; font:inherit; font-size:13px; } .fbar .fcnt { color:var(--dim); min-width:44px; text-align:right; } .fbar .fcnt.none { color:#e07a6a; }
+  .fbar button { border:0; background:transparent; color:var(--dim); cursor:pointer; font-size:14px; padding:0 5px; border-radius:6px; } .fbar button:hover { color:#fff; background:#ffffff14; }
+  ::highlight(find) { background:#6b5320; color:#fff; } ::highlight(find-cur) { background:#e8a35c; color:#1d1408; }
   .ctok { color:var(--dim); font-size:11px; text-align:right; margin-top:-4px; font-variant-numeric:tabular-nums; }
 </style></head>
 <body>
@@ -224,6 +229,7 @@
 const { ipcRenderer: ipc } = require('electron');
 const { Terminal } = require('@xterm/xterm');
 const { FitAddon } = require('@xterm/addon-fit');
+const { SearchAddon } = require('@xterm/addon-search');
 const HOME = require('os').homedir();
 const $ = id => document.getElementById(id);
 
@@ -440,7 +446,7 @@ function makeTab(key, sessionId, cwd, title) {
   const el = document.createElement('div'); el.className = 'term'; $('terms').appendChild(el);
   const term = new Terminal({ fontFamily:'Menlo, monospace', fontSize:deskPrefs.fontSize || 13, cursorBlink:true, allowProposedApi:true,
     macOptionIsMeta:true, linkHandler:{ activate:(e, uri) => ipc.send('url', uri) }, theme:{ background:'#1b1c20', foreground:'#dcdee3', cursor:'#e8a35c', selectionBackground:'#4a3a28' } });
-  const fit = new FitAddon(); term.loadAddon(fit); term.open(el); fit.fit();
+  const fit = new FitAddon(); term.loadAddon(fit); const search = new SearchAddon(); term.loadAddon(search); term.open(el); fit.fit();
   const tok = document.createElement('div'); tok.className = 'tok'; tok.title = 'Tokens this session has used so far (agents included) and their estimated API cost, same as Usage > Sessions. /clear starts it again.'; el.appendChild(tok);
   el.addEventListener('mousedown', () => { if (active !== key) show(key); }, true);
   term.onData(d => ipc.send('write', key, d));
@@ -448,9 +454,46 @@ function makeTab(key, sessionId, cwd, title) {
   term.onResize(({cols, rows}) => ipc.send('resize', key, cols, rows));
   let imgF = 0; const imgDraw = () => { if (!imgF) imgF = requestAnimationFrame(() => { imgF = 0; tabs[key] && placeImages(tabs[key]); }); };
   term.onRender(imgDraw); term.onScroll(imgDraw); // thumbnails follow the text as Claude redraws or you scroll
-  const t = tabs[key] = { term, fit, el, tok, sessionId, cwd, title: title || 'New session' };
+  const t = tabs[key] = { term, fit, search, el, tok, sessionId, cwd, title: title || 'New session' };
   initChat(t, key); return t;
 }
+
+// ---- Find (Cmd+F, 2026-12-02): chat view = CSS Custom Highlight over the messages, terminal view = xterm search addon (scrollback too) ----
+const FIND_DECO = { matchBackground:'#6b5320', activeMatchBackground:'#e8a35c', matchOverviewRuler:'#6b5320', activeMatchColorOverviewRuler:'#e8a35c' };
+function findBar(t) {
+  if (t.fbar) return t.fbar;
+  const b = t.fbar = document.createElement('div'); b.className = 'fbar'; b.hidden = true;
+  b.innerHTML = '<input placeholder="Find" spellcheck="false"><span class="fcnt"></span><button data-p title="Previous (Shift+Enter)">↑</button><button data-n title="Next (Enter)">↓</button><button data-x title="Close (Esc)">✕</button>';
+  t.el.appendChild(b); const inp = b.querySelector('input'), cnt = b.querySelector('.fcnt'); t.fhits = []; t.fi = 0;
+  const show = (n, i) => { cnt.textContent = inp.value ? (n ? `${i + 1}/${n}` : 'No results') : ''; cnt.classList.toggle('none', !!inp.value && !n); };
+  t.search.onDidChangeResults(r => { if (t.mode !== 'chat') show(r.resultCount, r.resultIndex); });
+  const chatFind = keep => { // chat view: walk the message text, mark every match, scroll the current one into view
+    const q = inp.value.toLowerCase(); t.fhits = []; CSS.highlights.delete('find'); CSS.highlights.delete('find-cur');
+    if (q) { const w = document.createTreeWalker(t.col, NodeFilter.SHOW_TEXT); let n;
+      while ((n = w.nextNode())) { const tx = n.data.toLowerCase(); for (let i = tx.indexOf(q); i >= 0; i = tx.indexOf(q, i + q.length)) { const r = new Range(); r.setStart(n, i); r.setEnd(n, i + q.length); t.fhits.push(r); } } }
+    if (!keep || t.fi >= t.fhits.length) t.fi = Math.max(0, t.fhits.length - 1); // new search starts at the newest match (bottom), like the transcript you are reading
+    paint();
+  };
+  const paint = () => { const h = t.fhits; show(h.length, t.fi); if (!h.length) return;
+    CSS.highlights.set('find', new Highlight(...h)); CSS.highlights.set('find-cur', new Highlight(h[t.fi]));
+    const el = h[t.fi].startContainer.parentElement; if (el) el.scrollIntoView({ block:'center' }); };
+  t.findGo = (dir, fresh) => { const q = inp.value;
+    if (t.mode === 'chat') { if (fresh) chatFind(false); else { if (!t.fhits.length) chatFind(false); else { t.fi = (t.fi + dir + t.fhits.length) % t.fhits.length; paint(); } } return; }
+    if (!q) { t.search.clearDecorations(); show(0, 0); return; }
+    const o = { decorations: FIND_DECO, incremental: !!fresh }; dir < 0 ? t.search.findPrevious(q, o) : t.search.findNext(q, o); };
+  inp.oninput = () => t.findGo(1, true);
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeFind(t); } else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); t.findGo(e.shiftKey ? -1 : 1); } };
+  b.onclick = e => { if (e.target.dataset.x !== undefined) closeFind(t); else if (e.target.dataset.n !== undefined) t.findGo(1); else if (e.target.dataset.p !== undefined) t.findGo(-1); };
+  return b;
+}
+function openFind(t) { const b = findBar(t), inp = b.querySelector('input'); b.hidden = false; inp.focus(); inp.select(); if (inp.value) t.findGo(1, true); }
+function clearFind(t) { CSS.highlights.delete('find'); CSS.highlights.delete('find-cur'); t.search.clearDecorations(); t.fhits = []; }
+function closeFind(t) { if (!t.fbar) return; t.fbar.hidden = true; clearFind(t); t.term.focus(); }
+window.addEventListener('keydown', e => {
+  if (!e.metaKey || e.altKey || e.ctrlKey) return; const k = e.key.toLowerCase(), t = tabs[active]; if (!t) return;
+  if (k === 'f' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); openFind(t); }
+  else if (k === 'g' && t.fbar && !t.fbar.hidden) { e.preventDefault(); e.stopPropagation(); t.findGo(e.shiftKey ? -1 : 1); }
+}, true);
 
 // ---- Chat view (2026-11-08, Raf: "move towards the chat look") ----
 // The real claude keeps running in the terminal underneath; this draws its transcript as messages, sends what you type to it,
@@ -484,7 +527,7 @@ function initChat(t, key) {
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
     <div class="cdrops" hidden></div>
-    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
+    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill cenh" data-enh title="Rewrite what you typed into a clearer prompt. Nothing is sent; ⌘Z brings your draft back.">✨ Enhance</span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
   const back = document.createElement('button'); back.className = 'tochat'; back.textContent = 'Back to chat'; back.title = 'Show this session as chat (⌘T)'; back.onclick = () => setView(t, 'chat'); t.el.appendChild(back);
@@ -510,12 +553,13 @@ function initChat(t, key) {
   t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; const it = [...e.clipboardData.items].find(i => i.type.startsWith('image/')), f = it && it.getAsFile(); if (f) { t.pasted.push(URL.createObjectURL(f)); drawDrops(t); } t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
     const rm = e.target.closest('[data-rmdrop]'); if (rm) { t.drops.splice(+rm.dataset.rmdrop, 1); drawDrops(t); return; }
-    const d = e.target.closest('[data-now],[data-stop],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
+    const d = e.target.closest('[data-now],[data-stop],[data-enh],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],a[data-url],img');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
       // ponytail: several queued messages go out together as one; their extra 'pend' bubbles stay until the next reply redraws
       t.col.querySelectorAll('.cnow').forEach(b => b.remove()); ipc.send('write', key, '\x1b'); setTimeout(() => ipc.send('write', key, '\r'), 1500); }
     else if (d.dataset.stop !== undefined) ipc.send('write', key, '\x1b');
+    else if (d.dataset.enh !== undefined) enhance(t, d);
     else if (d.dataset.term !== undefined) setView(t, 'term');
     else if (d.dataset.lang !== undefined) { dictLang = DLANGS[(DLANGS.indexOf(dictLang) + 1) % DLANGS.length]; localStorage.dictLang = dictLang; dictLangUI(); }
     else if (d.classList.contains('cmic')) dictToggle();
@@ -534,8 +578,8 @@ function initChat(t, key) {
   });
   setView(t, deskPrefs.view === 'term' ? 'term' : 'chat');
 }
-function setView(t, m) { t.mode = m; t.chatEl.hidden = m !== 'chat'; t.backBtn.hidden = m === 'chat'; if (m === 'chat') { t.msgs.scrollTop = t.msgs.scrollHeight; t.ta.focus(); } else t.termFocus(); }
-const TYPE_OPT = /^(type something|other)\b/i;
+function setView(t, m) { if (t.fbar && !t.fbar.hidden) clearFind(t); t.mode = m; if (t.fbar && !t.fbar.hidden) setTimeout(() => t.findGo(1, true), 0); t.chatEl.hidden = m !== 'chat'; t.backBtn.hidden = m === 'chat'; if (m === 'chat') { t.msgs.scrollTop = t.msgs.scrollHeight; t.ta.focus(); } else t.termFocus(); }
+const TYPE_OPT = /^(?:(?:\[.?\]|[☐☑☒✔✓✗×])\s*)?(type something|other)\b/i; // multi-select rows start with a checkbox ([ ] / ☐ / [×]); without it the click only ticked the box (2026-12-01)
 // Move to the free-text option, type the answer on it, Enter. Spaced out so Claude treats them as separate keystrokes.
 function typeAnswer(t, key) {
   const m = t.menu, inp = t.ask.querySelector('.ctype'); if (!m || !inp || !inp.value.trim()) return;
@@ -543,6 +587,17 @@ function typeAnswer(t, key) {
   ipc.send('write', key, (n > 0 ? '\x1b[B' : '\x1b[A').repeat(Math.abs(n)));
   setTimeout(() => ipc.send('write', key, text), 150); setTimeout(() => ipc.send('write', key, '\r'), 400);
   t.ask.hidden = true; t.menuSig = null;
+}
+// ✨ Enhance: one rewrite at a time per box; if you edit or send while it runs, your text wins. insertText keeps ⌘Z working.
+async function enhance(t, btn) {
+  const draft = t.ta.value; if (t.enhancing || !draft.trim()) return;
+  t.enhancing = true; btn.textContent = 'Enhancing…';
+  try {
+    const out = await ipc.invoke('enhance', draft);
+    if (t.ta.value === draft && t.ta.offsetParent) { const was = document.activeElement; t.ta.focus(); t.ta.select(); document.execCommand('insertText', false, out); if (was && was !== document.body && was !== t.ta) was.focus(); }
+    btn.textContent = '✨ Enhance';
+  } catch (e) { btn.textContent = 'Enhance failed'; btn.title = e.message; setTimeout(() => { btn.textContent = '✨ Enhance'; }, 4000); }
+  t.enhancing = false;
 }
 function chatSend(t, key) {
   const typed = t.ta.value, imgs = t.drops.splice(0), pastedImgs = t.pasted.splice(0); if (!typed.trim() && !t.attach && !imgs.length) return; // a pasted/dropped image alone can be sent with just Enter
@@ -1020,7 +1075,8 @@ const PAGES = {
   app: (c, d) => `<h2>This app</h2><div class="sub">Only affects this window.</div>` +
     row('When you quit with sessions open', 'Sessions can keep working in the background and come back when you reopen the app. They still use your plan.', opt('desk.quitSessions', d.quitSessions === 'keep' ? 'keep' : 'ask', [['ask','Ask each time'],['keep','Always keep running']])) +
     row('Terminal text size', 'Size of the text inside sessions.', opt('desk.fontSize', String(d.fontSize), [10,11,12,13,14,15,16,18,20].map(n => [String(n), n + ' pt']))) +
-    row('Tips line', 'The rotating tip at the bottom of the window.', sw('desk.tips', d.tips)),
+    row('Tips line', 'The rotating tip at the bottom of the window.', sw('desk.tips', d.tips)) +
+    row('✨ Enhance button', 'In the chat box: Claude (Sonnet) rewrites your rough prompt before you send it. Each click uses a little of your plan.', sw('desk.enhance', d.enhance)),
 };
 async function loadConn() {
   const el = $('connList'); if (!el) return; el.textContent = 'Checking… (takes about 15 seconds)';
@@ -1166,7 +1222,7 @@ async function saveSetting(k, v) {
   catch (e) { $('setMsg').style.color = 'var(--wait)'; $('setMsg').textContent = 'Not saved: ' + e.message; openSettings(null, true); }
 }
 function applyDesk() {
-  const d = (ST && ST.desk) || {}; deskPrefs = d;
+  const d = (ST && ST.desk) || {}; deskPrefs = d; document.body.classList.toggle('noenh', d.enhance === false);
   for (const t of Object.values(tabs)) { if (t.term.options.fontSize !== d.fontSize) { t.term.options.fontSize = d.fontSize; t.fit.fit(); } }
   $('tip').hidden = d.tips === false;
 }

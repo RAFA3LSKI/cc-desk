@@ -24,7 +24,7 @@ if (!process.versions.electron) {
       if (!cwd || !fs.existsSync(cwd) || !rows.some(r => r.type === 'user')) continue;
       fs.mkdirSync(path.join(C, 'projects', d), { recursive: true }); fs.writeFileSync(path.join(C, 'projects', d, n), fs.readFileSync(f, 'utf8').replaceAll('"entrypoint":"sdk-cli"', '"entrypoint":"cli"')); /* scripted runs count as normal chats here */ picked.push(f); } }
   // fake login shell: no real claude. "mcp" call answers a fixed list, anything else just idles like a terminal session.
-  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\ncase "$*" in *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\ncase "$*" in *no-session-persistence*) cat >/dev/null; sleep 0.5; echo "BETTER PROMPT";; *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
   console.log('sandbox HOME:', H, '| fixtures:', picked.length);
   const env = { ...process.env, HOME: H, SHELL: path.join(H, 'fakesh'), DESK_UITEST: '1', DESK_PTYD_EXIT_WITH_CLIENT: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.DESK_SMOKE;
   const r = cp.spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 180000 });
@@ -51,7 +51,7 @@ async function run() {
   const win = BrowserWindow.getAllWindows()[0], wc = win.webContents;
   wc.on('console-message', (e, lvl, msg) => lvl >= 3 && jserr.push(msg));
   const R = js => wc.executeJavaScript(js);
-  const flow = async (name, fn) => { fails = []; try { await fn(); } catch (e) { fails.push('EXC ' + e.message); } results.push([name, fails.length ? 'FAIL' : 'PASS', fails.join(' | ')]); if (process.env.UI_VERBOSE) console.log(name, fails.length ? 'FAIL ' + fails.join(' | ') : 'PASS'); };
+  const flow = async (name, fn) => { fails = []; try { await fn(); } catch (e) { fails.push('EXC ' + e.message + (jserr.length ? ' JSERR ' + jserr.slice(-2).join(' / ') : '')); } results.push([name, fails.length ? 'FAIL' : 'PASS', fails.join(' | ')]); if (process.env.UI_VERBOSE) console.log(name, fails.length ? 'FAIL ' + fails.join(' | ') : 'PASS'); };
   const note = (name, why) => results.push([name, 'NOT_TESTED', why]);
   await new Promise(r => wc.isLoading() ? wc.once('did-finish-load', r) : r()); await sleep(2000);
   const vis = id => R(`getComputedStyle($('${id}')).display !== 'none'`);
@@ -370,6 +370,12 @@ async function run() {
       btn.click(); const inp = t.ask.querySelector('.ctype'); if (!inp) return JSON.stringify({ err: 'no text box' }); inp.value = 'purple dragon'; __w.length = 0;
       t.ask.querySelector('[data-typesend]').click(); await new Promise(r => setTimeout(r, 600)); return JSON.stringify({ w: __w.join(''), hidden: t.ask.hidden }); })()`));
     ok(ty.w === '\x1b[B\x1b[Bpurple dragon\r' && ty.hidden, 'Type something box: ' + JSON.stringify(ty));
+    for (const box of ['[ ] ', '☐ ', '[×] ']) { // multi-select question: every row has a checkbox, Type something has no full stop
+      await screen('Q1: which pairs?\r\n\r\n❯ 1. [ ] Pair A\r\n  2. [ ] Pair B\r\n  3. ' + box + 'Type something\r\n' + '─'.repeat(40) + '\r\n  4. Chat about this\r\n\r\nEnter to select · Esc to cancel');
+      await R(`scanTerm(tabs[active]), 0`);
+      const mm = JSON.parse(await R(`(() => { const t = tabs[active], btn = [...t.ask.querySelectorAll('[data-opt]')].find(b => /Type something/.test(b.textContent)); if (!btn) return JSON.stringify({ err: 'no Type button' }); btn.click(); return JSON.stringify({ box: !!t.ask.querySelector('.ctype') }); })()`));
+      ok(mm.box, 'multi-select Type something (' + box + ') must open the text box: ' + JSON.stringify(mm));
+    }
     await R(`ipc.send = __o; 0`);
   });
   await flow('31 images: thumbnails sit on their own chat line inside the terminal, click enlarges, survive a redraw, never on the prompt box', async () => {
@@ -631,6 +637,19 @@ async function run() {
     await R(`saveSetting('model', 'sonnet')`); edit(j => { j.model = 'fable'; }); await sleep(2600); ok(cur().model === 'sonnet', 'a default changed in Settings was not the one held: ' + cur().model);
     await R(`saveSetting('model', 'opus')`);
   });
+  await flow('45 enhance button: rewrites the box without sending, keeps text typed meanwhile, Settings switch hides it', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)), T = `tabs[${key}]`; await R(`setView(${T}, 'chat')`); await sleep(100);
+    await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await sleep(2500);
+    ok(await R(`${T}.ta.value`) === 'BETTER PROMPT', 'box rewritten: ' + await R(`${T}.ta.value`));
+    ok(await R(`${T}.col.querySelectorAll('.cme').length`) === 0, 'nothing sent');
+    await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await sleep(2500);
+    ok(await R(`${T}.ta.value`) === 'changed my mind', 'newer text kept');
+    const shown = () => R(`getComputedStyle(${T}.chatEl.querySelector('.cenh')).display !== 'none'`);
+    await R(`saveSetting('desk.enhance', false)`); await sleep(400); ok(!await shown(), 'switch off hides it');
+    await R(`saveSetting('desk.enhance', true)`); await sleep(400); ok(await shown(), 'switch on shows it');
+    await R(`$('set').hidden = true`);
+  });
   await flow('22 JS console errors', async () => { ok(!jserr.length, jserr.join(' | ')); });
   note('23 Load more (>300 sessions)', 'NOT_TESTED_needs 300+ fixtures'); note('24 drag-drop file onto session', 'NOT_TESTED_needs real OS file drop');
   note('25 Update & restart click', 'NOT_TESTED_runs install.sh and relaunches');
@@ -675,6 +694,25 @@ async function run() {
     const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`); await sleep(100);
     const seq = JSON.parse(await R(`JSON.stringify((() => { const c = tabs[${key}].chatEl.querySelector('.clang'), out = [c.textContent]; for (let i = 0; i < 3; i++) { c.click(); out.push(c.textContent); } return { out, saved: localStorage.dictLang }; })())`));
     ok(seq.out.join() === 'Auto,EN,EL,Auto' && seq.saved === 'auto', 'language chip cycle ' + JSON.stringify(seq));
+  });
+  await flow('44 find (Cmd+F): chat highlights + counts, Enter cycles, terminal searches scrollback, Esc closes', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`));
+    await R(`(() => { const t = tabs[${key}]; setView(t, 'chat'); t.col.innerHTML = '<p>Hello world</p><p>say hello again</p><p>HELLO third</p><p>nothing</p>'; })()`); await sleep(100);
+    const fire = k => R(`window.dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(k)}, metaKey:true, bubbles:true, cancelable:true}))`);
+    const st = () => R(`(() => { const t = tabs[${key}], b = t.fbar; return JSON.stringify({ open: !!b && !b.hidden, cnt: b ? b.querySelector('.fcnt').textContent : '', hl: CSS.highlights.has('find'), focus: !!b && document.activeElement === b.querySelector('input') }); })()`).then(JSON.parse);
+    const type = v => R(`(() => { const i = tabs[${key}].fbar.querySelector('input'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); })()`);
+    const press = (k, sh) => R(`tabs[${key}].fbar.querySelector('input').dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(k)}, shiftKey:${!!sh}, bubbles:true}))`);
+    await fire('f'); let r = await st(); ok(r.open && r.focus, 'Cmd+F did not open + focus the bar ' + JSON.stringify(r));
+    await type('hello'); r = await st(); ok(r.cnt === '3/3' && r.hl, 'chat find count ' + JSON.stringify(r));
+    await press('Enter'); r = await st(); ok(r.cnt === '1/3', 'Enter should wrap to 1/3, got ' + r.cnt);
+    await press('Enter', true); r = await st(); ok(r.cnt === '3/3', 'Shift+Enter should go back to 3/3, got ' + r.cnt);
+    await type('zzz'); r = await st(); ok(r.cnt === 'No results' && !r.hl, 'no-match state ' + JSON.stringify(r));
+    await type('hello'); await press('Escape'); r = await st(); ok(!r.open && !r.hl, 'Esc should close + clear highlights ' + JSON.stringify(r));
+    // terminal view: text that scrolled out of the viewport must still be found
+    await R(`(() => { const t = tabs[${key}]; setView(t, 'term'); t.term.write('needle one\\r\\n' + 'filler\\r\\n'.repeat(200) + 'needle two\\r\\n'); })()`); await sleep(400);
+    await fire('f'); await type('needle'); await sleep(300); r = await st(); ok(/^\d+\/2$/.test(r.cnt), 'terminal find should see both needles incl. scrollback, got ' + r.cnt);
+    await R(`closeFind(tabs[${key}])`);
   });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);
