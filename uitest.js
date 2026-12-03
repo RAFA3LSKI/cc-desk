@@ -648,6 +648,8 @@ async function run() {
     const shown = () => R(`getComputedStyle(${T}.chatEl.querySelector('.cenh')).display !== 'none'`);
     await R(`saveSetting('desk.enhance', false)`); await sleep(400); ok(!await shown(), 'switch off hides it');
     await R(`saveSetting('desk.enhance', true)`); await sleep(400); ok(await shown(), 'switch on shows it');
+    await R(`saveSetting('desk.enhanceNotes', false)`); await sleep(400); ok(await R(`ST.desk.enhanceNotes === false`), 'notes switch saved'); await R(`saveSetting('desk.enhanceNotes', true)`); await sleep(200);
+    ok(await R(`(() => { const q = s => ${T}.chatEl.querySelector(s).getBoundingClientRect(); return q('.ccomp textarea').bottom <= q('.cenh').top && Math.abs((q('.cenh').top + q('.cenh').bottom) - (q('.csend').top + q('.csend').bottom)) < 8; })()`), 'buttons sit in their own row under the text, level with send');
     await R(`$('set').hidden = true`);
   });
   await flow('22 JS console errors', async () => { ok(!jserr.length, jserr.join(' | ')); });

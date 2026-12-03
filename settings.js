@@ -25,13 +25,13 @@ const ALLOWED = {
 
 function get() {
   const s = read(FILE);
-  return { claude: s, desk: { notify: true, tips: true, enhance: true, fontSize: 13, ...read(DESK), __error: undefined } };
+  return { claude: s, desk: { notify: true, tips: true, enhance: true, enhanceNotes: true, fontSize: 13, ...read(DESK), __error: undefined } };
 }
 
 function set(key, value) {
   if (key.startsWith('desk.')) {
     const k = key.slice(5), d = read(DESK); delete d.__error;
-    if (!((k === 'notify' || k === 'tips' || k === 'enhance') && bool(value)) && !(k === 'fontSize' && Number.isInteger(value) && value >= 10 && value <= 22) && !(k === 'quitSessions' && (value === 'ask' || value === 'keep')) && !(k === 'phoneAlerts' && bool(value)))
+    if (!((k === 'notify' || k === 'tips' || k === 'enhance' || k === 'enhanceNotes') && bool(value)) && !(k === 'fontSize' && Number.isInteger(value) && value >= 10 && value <= 22) && !(k === 'quitSessions' && (value === 'ask' || value === 'keep')) && !(k === 'phoneAlerts' && bool(value)))
       throw new Error('bad app setting');
     d[k] = value; if (k === 'phoneAlerts' && value && !d.ntfyTopic) d.ntfyTopic = 'ccdesk-' + require('crypto').randomBytes(16).toString('hex'); fs.writeFileSync(DESK, JSON.stringify(d, null, 2)); return;
   }

@@ -1,0 +1,24 @@
+// node context-test.js — what the Enhance button reads about the user, on a fake home folder.
+const fs = require('fs'), path = require('path'), os = require('os'), assert = require('assert');
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), put = (f, s) => { const p = path.join(home, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, s); return p; };
+const cwd = path.join(home, 'proj'), mem = '.claude/projects/' + cwd.replace(/[^a-zA-Z0-9]/g, '-') + '/memory';
+put('.claude/CLAUDE.md', 'GLOBAL-RULE answer short');
+put('proj/CLAUDE.md', 'PROJECT-RULE use tabs');
+put('proj/CLAUDE.local.md', 'filler line\n'.repeat(900) + 'LATE-PROJECT-NOTE the flaky test');
+put(mem + '/MEMORY.md', '- MEMORY-LINE likes dark mode');
+put('Library/Application Support/obsidian/obsidian.json', JSON.stringify({ vaults: { a: { path: path.join(home, 'vault'), open: true } } }));
+put('vault/Animals/Extinct list.md', 'My extinct animals project: dodo, thylacine.\napi_key = sk-abcdefghijklmnopqrstuvwxyz123456\nreach me at someone@example.com');
+put('vault/Cooking.md', 'pasta recipe with tomatoes');
+put('vault/Personal/Bank.md', 'extinct animals PERSONAL-BANK');
+put('vault/Passwords.md', 'extinct animals PASSFILE');
+const chat = () => [{ k: 'user', text: 'we were talking about the thylacine' }, { k: 'tool', desc: 'TOOLNOISE' }, { k: 'bot', text: 'CHAT-REPLY about thylacine' }];
+const out = require('./context')('do deep research on extinct animals', { home, cwd, sessionId: 'x', chat });
+for (const want of ['GLOBAL-RULE', 'PROJECT-RULE', 'MEMORY-LINE', 'dodo', 'CHAT-REPLY', 'we were talking', 'LATE-PROJECT-NOTE']) assert(out.includes(want), 'missing ' + want);
+for (const bad of ['pasta', 'PERSONAL-BANK', 'PASSFILE', 'sk-abcdef', 'someone@example.com', 'TOOLNOISE']) assert(!out.includes(bad), 'leaked ' + bad);
+assert(out.length < 26000, 'too big');
+assert.strictEqual(require('./context')('hi', { home: path.join(home, 'nothing'), cwd: '/nope', chat: () => [] }), '', 'empty home gives empty context');
+const off = require('./context')('do deep research on extinct animals', { home, cwd, sessionId: 'x', chat, notes: false });
+for (const want of ['GLOBAL-RULE', 'PROJECT-RULE', 'CHAT-REPLY']) assert(off.includes(want), 'notes off: missing ' + want);
+for (const bad of ['MEMORY-LINE', 'dodo', '<memory_index>', '<matching_notes>']) assert(!off.includes(bad), 'notes off still read ' + bad);
+fs.rmSync(home, { recursive: true, force: true });
+console.log('CONTEXT OK');

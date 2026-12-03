@@ -156,18 +156,18 @@
   .cask .q { white-space:pre-wrap; font-size:13px; } .cask .ctype { flex:1; min-width:180px; background:var(--raise); border:1px solid #5a4630; color:var(--text); border-radius:8px; padding:5px 10px; font:inherit; outline:none; } .cask .acts { display:flex; gap:6px; flex-wrap:wrap; }
   .cbtn { border-radius:8px; padding:4px 12px; font-size:12.5px; border:1px solid var(--line); background:var(--raise2); color:var(--text); text-align:center; }
   .cbtn.go { background:var(--accent); border-color:var(--accent); color:#1d1408; font-weight:600; }
-  .ccomp { border:1px solid var(--line); background:var(--raise); border-radius:16px; padding:7px 8px 7px 14px; display:flex; align-items:flex-end; gap:8px; }
+  .ccomp { border:1px solid var(--line); background:var(--raise); border-radius:16px; padding:9px 8px 8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px 6px; }
   .ccomp:focus-within { border-color:#4a3a28; }
-  .ccomp textarea { flex:1; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 0; overflow-y:hidden; }
+  .ccomp textarea { flex:1 0 100%; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 6px; overflow-y:hidden; }
   body.noenh .cenh { display:none; }
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
-  .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; margin-bottom:4px; }
+  .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; }
   .cpill.mode { color:var(--accent); border-color:#4a3a28; cursor:default; }
   .cdrops { display:flex; flex-wrap:wrap; gap:8px; padding:0 4px 8px; }
   .cdrop { position:relative; } .cdrop img { height:64px; max-width:120px; object-fit:cover; border-radius:10px; border:1px solid var(--line); display:block; }
   .cdrop button { position:absolute; top:-6px; right:-6px; width:18px; height:18px; border-radius:50%; border:0; background:#3a3935; color:var(--text); font-size:11px; line-height:18px; padding:0; cursor:pointer; }
   .cpend-imgs { display:flex; gap:6px; margin-top:6px; } .cpend-imgs img { height:56px; border-radius:8px; }
-  .cmic { width:28px; height:28px; border-radius:50%; background:none; border:1px solid var(--line); color:var(--dim); padding:0; flex:none; display:grid; place-items:center; }
+  .cmic { margin-left:auto; width:28px; height:28px; border-radius:50%; background:none; border:1px solid var(--line); color:var(--dim); padding:0; flex:none; display:grid; place-items:center; }
   .cmic:hover { color:var(--text); }
   .cmic[data-s=rec] { background:#c0392b; border-color:#c0392b; color:#fff; animation:micpulse 1.2s ease-in-out infinite; }
   .cmic[data-s=busy] { opacity:.5; }
@@ -527,7 +527,7 @@ function initChat(t, key) {
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
     <div class="cdrops" hidden></div>
-    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill cenh" data-enh title="Rewrite what you typed into a clearer prompt. Nothing is sent; ⌘Z brings your draft back.">✨ Enhance</span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
+    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill cenh" data-enh title="Rewrite what you typed into a stronger prompt, using this chat and your notes. About half a minute. Nothing is sent; ⌘Z brings your draft back.">✨ Enhance</span><span class="cpill cenh" data-enh="deep" title="Same, after first searching the web for how experts do this. The search sees only what you typed, never your notes. About a minute.">🔎 Deep</span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
   const back = document.createElement('button'); back.className = 'tochat'; back.textContent = 'Back to chat'; back.title = 'Show this session as chat (⌘T)'; back.onclick = () => setView(t, 'chat'); t.el.appendChild(back);
@@ -591,12 +591,13 @@ function typeAnswer(t, key) {
 // ✨ Enhance: one rewrite at a time per box; if you edit or send while it runs, your text wins. insertText keeps ⌘Z working.
 async function enhance(t, btn) {
   const draft = t.ta.value; if (t.enhancing || !draft.trim()) return;
-  t.enhancing = true; btn.textContent = 'Enhancing…';
+  const label = btn.textContent, mode = btn.dataset.enh || 'quick';
+  t.enhancing = true; btn.textContent = mode === 'deep' ? 'Researching…' : 'Enhancing…';
   try {
-    const out = await ipc.invoke('enhance', draft);
+    const out = await ipc.invoke('enhance', draft, { mode, sessionId: t.sessionId, cwd: t.cwd });
     if (t.ta.value === draft && t.ta.offsetParent) { const was = document.activeElement; t.ta.focus(); t.ta.select(); document.execCommand('insertText', false, out); if (was && was !== document.body && was !== t.ta) was.focus(); }
-    btn.textContent = '✨ Enhance';
-  } catch (e) { btn.textContent = 'Enhance failed'; btn.title = e.message; setTimeout(() => { btn.textContent = '✨ Enhance'; }, 4000); }
+    btn.textContent = label;
+  } catch (e) { btn.textContent = 'Enhance failed'; btn.title = e.message; setTimeout(() => { btn.textContent = label; }, 4000); }
   t.enhancing = false;
 }
 function chatSend(t, key) {
@@ -1076,7 +1077,8 @@ const PAGES = {
     row('When you quit with sessions open', 'Sessions can keep working in the background and come back when you reopen the app. They still use your plan.', opt('desk.quitSessions', d.quitSessions === 'keep' ? 'keep' : 'ask', [['ask','Ask each time'],['keep','Always keep running']])) +
     row('Terminal text size', 'Size of the text inside sessions.', opt('desk.fontSize', String(d.fontSize), [10,11,12,13,14,15,16,18,20].map(n => [String(n), n + ' pt']))) +
     row('Tips line', 'The rotating tip at the bottom of the window.', sw('desk.tips', d.tips)) +
-    row('✨ Enhance button', 'In the chat box: Claude (Sonnet) rewrites your rough prompt before you send it. Each click uses a little of your plan.', sw('desk.enhance', d.enhance)),
+    row('✨ Enhance button', 'In the chat box: Claude (Sonnet) rewrites your rough prompt using this chat, your instructions and notes. Deep searches the web first (the search sees only your draft). Uses your plan.', sw('desk.enhance', d.enhance)) +
+    row('Enhance reads your notes', 'Claude\'s memory and your Obsidian notes that match the draft are sent with it. Off: it still uses this chat and your CLAUDE.md files.', sw('desk.enhanceNotes', d.enhanceNotes)),
 };
 async function loadConn() {
   const el = $('connList'); if (!el) return; el.textContent = 'Checking… (takes about 15 seconds)';

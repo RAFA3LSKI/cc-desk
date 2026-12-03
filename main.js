@@ -96,7 +96,8 @@ ipcMain.handle('mcp', () => new Promise(res => require('child_process').execFile
   { cwd: S.HOME, timeout: 60000 }, (err, out) => res((out || '').split('\n').map(l => l.match(/^(.+?): .* - (.+)$/)).filter(Boolean)
     .map(m => ({ name: m[1].replace(/^claude\.ai /, ''), state: m[2].trim() }))))));
 // ✨ Enhance button in the chat box (enhance.js).
-ipcMain.handle('enhance', (e, text) => require('./enhance')(String(text), { env: cleanEnv(), pre: noTok(), cwd: S.HOME }));
+ipcMain.handle('enhance', (e, text, o = {}) => require('./enhance')(String(text), { env: cleanEnv(), pre: noTok(), cwd: typeof o.cwd === 'string' && o.cwd ? o.cwd : S.HOME,
+  mode: o.mode === 'deep' ? 'deep' : 'quick', notes: ST.get().desk.enhanceNotes !== false, sessionId: o.sessionId, chat: id => S.chat(id).items }));
 ipcMain.handle('phoneTest',async () => { const t = ST.get().desk.ntfyTopic; if (!t) throw new Error('turn phone alerts on first'); await ptyd.ntfy(t, 'Claude needs you', 'Test from CC Desk. Phone alerts are working.'); });
 ipcMain.handle('setSetting', (e, k, v) => ST.set(k, v));
 ipcMain.handle('pin', (e, id) => S.togglePin(id));
