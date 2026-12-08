@@ -113,7 +113,8 @@ ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title, prompt) 
   // --remote-control: every tab can be picked up from the Claude phone app (Raf 2026-11-06).
   // 2026-11-24 auto-handoff: a fresh tab may start with one first message ([chat: name] line + 'Read <handoff>...'), shell-quoted.
   const first = !resumeId && typeof prompt === 'string' && prompt.length < 2000 && /^\[chat: [^\n\]]{1,80}\]\n/.test(prompt) ? ' ' + shq(prompt) : '';
-  const cmd = noTok() + 'exec command claude --remote-control' + (resumeId ? ' --resume ' + resumeId : '') + first;
+  // The message goes BEFORE --remote-control: that flag takes an optional name, so a message after it became the name and was never sent (2026-12-08).
+  const cmd = noTok() + 'exec command claude' + first + ' --remote-control' + (resumeId ? ' --resume ' + resumeId : '');
   const missing = !require('fs').existsSync(cwd) && cwd; if (missing) cwd = S.HOME;
   const pid = await D.open({ key, shell: process.env.SHELL || '/bin/zsh', args: ['-ilc', cmd], cols, rows, cwd,
     env: { ...cleanEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor' }, meta: { cwd, resumeId, title } });

@@ -281,11 +281,16 @@ async function refresh() { const r = await ipc.invoke('list', limit); sessions =
 function lightDesks() { document.querySelectorAll('#desks [data-desk]').forEach(b => { const d = saved[+b.dataset.desk];
   b.classList.toggle('needs', !!d && leaves(d.tree).some(l => l.k && tabs[l.k] && statusOf(tabs[l.k].sessionId, l.k) === 'waiting')); }); }
 // Auto-handoff (2026-11-24): when a chat open here has a finished handoff, open its continuation as a new tab with the handoff as the
-// first message, then close the old tab. Only idle chats; once per handoff; the handoff is marked used first so the SessionStart hook doesn't load it twice.
-const handedOff = new Set(); let handoffBusy = false, handoffLast = 0;
+// first message, in the old chat's pane; close the old tab only once the new one has really started. Only idle chats; once per handoff; the handoff is marked used first so the SessionStart hook doesn't load it twice.
+const handedOff = new Set(), handoffWait = []; let handoffBusy = false, handoffLast = 0;
 async function autoHandoff() {
   if (handoffBusy || Date.now() - handoffLast < 5000) return; handoffBusy = true; handoffLast = Date.now();
   try {
+    for (const w of [...handoffWait]) { // never close the old chat on faith: wait until the new one has a real transcript
+      const n = tabs[w.nk], st = statusOf(w.sid, w.k);
+      if (n && tabs[w.k] && (st === 'busy' || st === 'waiting' || !sessions.some(s => s.id === n.sessionId && !s.empty))) continue;
+      handoffWait.splice(handoffWait.indexOf(w), 1); if (n) closeTab(w.k);
+    }
     for (const x of await ipc.invoke('handoffState')) {
       if (handedOff.has(x.sid)) continue;
       const k = Object.keys(tabs).find(q => tabs[q].sessionId === x.sid); if (!k) continue; // only chats open in this app
@@ -293,10 +298,13 @@ async function autoHandoff() {
       handedOff.add(x.sid);
       if (!await ipc.invoke('handoffUsed', x.file)) continue;
       const old = tabs[k], name = ((old.title && old.title !== 'New session' ? old.title : 'chat').replace(/[\[\]\n]/g, ' ').slice(0, 60)) + ' (cont.)';
-      openTab(null, x.cwd || old.cwd, name,
+      const nk = openTab(null, x.cwd || old.cwd, name,
         `[chat: ${name}]\nRead ${x.file} and continue from its latest section, as if there was no break; do not re-ask what it covers.` +
-        (x.agents ? ` Agents were stopped for the handoff: read ${x.agents} and relaunch only what is unfinished, never redo finished work.` : ''));
-      closeTab(k);
+        (x.agents ? ` Agents were stopped for the handoff: read ${x.agents} and relaunch only what is unfinished, never redo finished work.` : ''), true);
+      const d = deskOf(k), leaf = leaves(d < 0 ? tree : saved[d].tree).find(l => l.k === k); // same pane, same desk
+      if (leaf) leaf.k = nk;
+      if (leaf && active === k) show(nk); else { applyLayout(); render(); }
+      handoffWait.push({ sid: x.sid, k, nk });
     }
   } catch {} finally { handoffBusy = false; }
 }
@@ -387,14 +395,15 @@ function notify() {
   prevStatus = now;
 }
 
-function openTab(sessionId, cwd, title, prompt) {
+function openTab(sessionId, cwd, title, prompt, quiet) {
   const existing = Object.keys(tabs).find(k => sessionId && tabs[k].sessionId === sessionId);
   if (existing) return show(existing);
   const key = 'k' + Date.now();
   const tb = makeTab(key, sessionId, cwd, title);
   ipc.invoke('open', key, cwd, sessionId, tb.term.cols, tb.term.rows, title, prompt).then(pid => tabs[key] && (tabs[key].pid = pid))
     .catch(err => tabs[key] && tabs[key].term.write(`\r\n\x1b[31mCouldn't start this session: ${err.message}\x1b[0m\r\n`));
-  show(key);
+  if (!quiet) show(key);
+  return key;
 }
 
 // A tab starts as "New session" and takes its real title once the session has one.

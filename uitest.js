@@ -24,7 +24,7 @@ if (!process.versions.electron) {
       if (!cwd || !fs.existsSync(cwd) || !rows.some(r => r.type === 'user')) continue;
       fs.mkdirSync(path.join(C, 'projects', d), { recursive: true }); fs.writeFileSync(path.join(C, 'projects', d, n), fs.readFileSync(f, 'utf8').replaceAll('"entrypoint":"sdk-cli"', '"entrypoint":"cli"')); /* scripted runs count as normal chats here */ picked.push(f); } }
   // fake login shell: no real claude. "mcp" call answers a fixed list, anything else just idles like a terminal session.
-  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\ncase "$*" in *no-session-persistence*) cat >/dev/null; sleep 0.5; echo "BETTER PROMPT";; *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\necho "$*" >> "$HOME/argv"\ncase "$*" in *no-session-persistence*) cat >/dev/null; sleep 0.5; echo "BETTER PROMPT";; *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
   console.log('sandbox HOME:', H, '| fixtures:', picked.length);
   const env = { ...process.env, HOME: H, SHELL: path.join(H, 'fakesh'), DESK_UITEST: '1', DESK_PTYD_EXIT_WITH_CLIENT: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.DESK_SMOKE;
   const r = cp.spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 180000 });
@@ -715,6 +715,28 @@ async function run() {
     await R(`(() => { const t = tabs[${key}]; setView(t, 'term'); t.term.write('needle one\\r\\n' + 'filler\\r\\n'.repeat(200) + 'needle two\\r\\n'); })()`); await sleep(400);
     await fire('f'); await type('needle'); await sleep(300); r = await st(); ok(/^\d+\/2$/.test(r.cnt), 'terminal find should see both needles incl. scrollback, got ' + r.cnt);
     await R(`closeFind(tabs[${key}])`);
+  });
+  await flow('46 auto-handoff: first message reaches claude, new chat takes the old pane, old one closes only after the new one started', async () => {
+    const H = os.homedir(), mods = path.join(H, '.claude/hooks/mods'), state = path.join(H, '.claude/state');
+    fs.mkdirSync(mods, { recursive: true }); fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(mods, 'handoff_guard.py'), ''); // "use" just has to exit 0
+    const file = path.join(H, 'h auto handoff.md'); fs.writeFileSync(file, 'x'.repeat(300));
+    const sid = '33333333-3333-4333-8333-000000000001', J = JSON.stringify;
+    await R(`$('new').click()`); await sleep(600); const old = await R(`active`);
+    await R(`tabs[${J(old)}].sessionId = ${J(sid)}; splitActive('x')`); await R(`$('new').click()`); await sleep(600); const other = await R(`active`);
+    await R(`{ const l = leaves(); l[0].k = ${J(old)}; l[1].k = ${J(other)}; applyLayout(); show(${J(other)}); }`); // leftovers from earlier flows must not take these panes
+    fs.writeFileSync(path.join(state, 'handoff-guard.json'), J({ [sid]: { file, ts: Date.now() / 1000, used: false, cwd: H } }));
+    const before = await R(`Object.keys(tabs)`);
+    await R(`handoffBusy = false; handoffLast = 0; autoHandoff()`); await sleep(1500);
+    const nk = (await R(`Object.keys(tabs)`)).find(k => !before.includes(k));
+    ok(nk, 'no continuation tab'); ok(await R(`!!tabs[${J(old)}]`), 'old chat closed before the new one started');
+    ok(await R(`leaves().some(l => l.k === ${J(nk)}) && leaves().some(l => l.k === ${J(other)})`), 'continuation pushed another chat off screen');
+    ok(await R(`active`) === other, 'continuation stole focus');
+    const argv = fs.readFileSync(path.join(H, 'argv'), 'utf8'), at = argv.lastIndexOf('[chat: ');
+    ok(at >= 0 && argv.indexOf('--remote-control', at) > at, 'first message sits after --remote-control, so claude eats it as a name');
+    await R(`tabs[${J(nk)}].sessionId = '44444444-4444-4444-8444-000000000001'; sessions.unshift({ id: tabs[${J(nk)}].sessionId, title: 'cont', cwd: ${J(H)}, empty: false, mtime: Date.now() }); handoffLast = 0; autoHandoff()`); await sleep(500);
+    ok(await R(`!tabs[${J(old)}] && !!tabs[${J(nk)}]`), 'old chat not closed after the new one started');
+    await R(`closeTab(${J(nk)}); closeTab(${J(other)})`);
   });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);
