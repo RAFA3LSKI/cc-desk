@@ -457,6 +457,13 @@ async function run() {
     await R(`(async () => { const t = tabs[${key}]; t.sessionId = '${sid}'; await pollChat(t); })()`);
     const m = JSON.parse(await R(`JSON.stringify([...tabs[${key}].chatEl.querySelectorAll('.cme')].map(e => e.textContent).concat([...tabs[${key}].chatEl.querySelectorAll('.cbody')].map(e => e.textContent.trim())))`));
     ok(m.includes('question from raf') && m.includes('answer from claude'), 'transcript did not render as .cme/.cbody ' + JSON.stringify(m));
+    // copy button on text blocks (2026-12-13): the exact block text, nothing else; Raf's real clipboard is stubbed out
+    const fence = '```\nHi there, line one\n\n  indented & <two>\n```';
+    const cp = await R(`(async () => { const real = navigator.clipboard.writeText; let got = null; navigator.clipboard.writeText = async s => { got = s; };
+      const d = document.createElement('div'); d.className = 'cbody'; d.innerHTML = md(${JSON.stringify(fence)}); tabs[${key}].col.appendChild(d);
+      const b = d.querySelector('[data-copy]'); if (b) b.click(); await new Promise(r => setTimeout(r, 50));
+      const out = [got, !!b && b.classList.contains('ok')]; navigator.clipboard.writeText = real; d.remove(); return JSON.stringify(out); })()`);
+    ok(cp === JSON.stringify(['Hi there, line one\n\n  indented & <two>', true]), 'copy button: ' + cp);
     // sent-bubble dedupe (Raf 2026-11-10, "double texts"): a mid-turn message lands as a queued_command attachment, not a user line;
     // each transcript copy must clear only ITS own pending bubble, so a stale one can't make the next message show twice.
     const send = s => R(`(() => { const t = tabs[${key}]; t.ta.value = ${JSON.stringify(s)}; chatSend(t, ${key}); })()`);
