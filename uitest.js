@@ -464,6 +464,10 @@ async function run() {
       const b = d.querySelector('[data-copy]'); if (b) b.click(); await new Promise(r => setTimeout(r, 50));
       const out = [got, !!b && b.classList.contains('ok')]; navigator.clipboard.writeText = real; d.remove(); return JSON.stringify(out); })()`);
     ok(cp === JSON.stringify(['Hi there, line one\n\n  indented & <two>', true]), 'copy button: ' + cp);
+    const chip = await R(`(async () => { const real = navigator.clipboard.writeText; let got = null; navigator.clipboard.writeText = async s => { got = s; };
+      const d = document.createElement('div'); d.className = 'cbody'; d.innerHTML = md('mail \`a@b.co\` now'); tabs[${key}].col.appendChild(d);
+      d.querySelector('code').click(); await new Promise(r => setTimeout(r, 50)); navigator.clipboard.writeText = real; d.remove(); return got; })()`);
+    ok(chip === 'a@b.co', 'click-to-copy chip: ' + chip);
     // sent-bubble dedupe (Raf 2026-11-10, "double texts"): a mid-turn message lands as a queued_command attachment, not a user line;
     // each transcript copy must clear only ITS own pending bubble, so a stale one can't make the next message show twice.
     const send = s => R(`(() => { const t = tabs[${key}]; t.ta.value = ${JSON.stringify(s)}; chatSend(t, ${key}); })()`);

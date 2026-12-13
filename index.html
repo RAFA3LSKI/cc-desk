@@ -139,6 +139,7 @@
   .cbody code { font:12px 'SF Mono', Menlo, monospace; background:var(--raise2); padding:1px 5px; border-radius:4px; color:#8cc6ff; }
   .cbody pre, .cdetail { font:12px/1.55 'SF Mono', Menlo, monospace; background:var(--side); border:1px solid var(--line); border-radius:9px; padding:9px 12px; margin:0; overflow-x:auto; white-space:pre; }
   .cbody pre code { background:none; padding:0; color:var(--text); }
+  .cbody :not(pre) > code { cursor:pointer; } .cbody code.ok::after { content:' ✓ copied'; }
   .cpre { position:relative; } .cbody .cpre pre { padding-top:32px; }
   .ccopy { position:absolute; top:5px; right:6px; font:11px system-ui; color:var(--text); background:var(--raise2); border:1px solid var(--line); border-radius:6px; padding:3px 9px; cursor:pointer; }
   .ccopy::after { content:'Copy'; } .ccopy.ok::after { content:'Copied'; }
@@ -565,7 +566,7 @@ function initChat(t, key) {
   t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; const it = [...e.clipboardData.items].find(i => i.type.startsWith('image/')), f = it && it.getAsFile(); if (f) { t.pasted.push(URL.createObjectURL(f)); drawDrops(t); } t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
     const rm = e.target.closest('[data-rmdrop]'); if (rm) { t.drops.splice(+rm.dataset.rmdrop, 1); drawDrops(t); return; }
-    const d = e.target.closest('[data-now],[data-stop],[data-enh],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],[data-copy],a[data-url],img');
+    const d = e.target.closest('[data-now],[data-stop],[data-enh],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],[data-copy],a[data-url],img,.cbody code');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
       // ponytail: several queued messages go out together as one; their extra 'pend' bubbles stay until the next reply redraws
@@ -583,6 +584,7 @@ function initChat(t, key) {
       const inp = t.ask.querySelector('.ctype'); inp.focus(); inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); typeAnswer(t, key); } }; }
     else if (d.dataset.opt !== undefined) { const m = t.menu; if (!m) return; const n = +d.dataset.opt - m.sel; ipc.send('write', key, (n > 0 ? '\x1b[B' : '\x1b[A').repeat(Math.abs(n)) + '\r'); t.ask.hidden = true; }
     else if (d.dataset.copy !== undefined) navigator.clipboard.writeText(d.parentNode.querySelector('code').textContent).then(() => { d.classList.add('ok'); setTimeout(() => d.classList.remove('ok'), 1200); });
+    else if (d.tagName === 'CODE') { if (!d.closest('pre')) navigator.clipboard.writeText(d.textContent).then(() => { d.classList.add('ok'); setTimeout(() => d.classList.remove('ok'), 1200); }); }
     else if (d.dataset.url) ipc.send('url', d.dataset.url);
     else if (d.tagName === 'IMG') { $('lb').querySelector('img').src = d.src; $('lb').hidden = false; }
     else if (d.classList.contains('cstep')) { const pre = d.parentNode.nextSibling, open = !d.classList.contains('open');
