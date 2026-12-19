@@ -61,7 +61,7 @@ function build(draft, { home, cwd, sessionId, chat, maxFiles, notes = true }) { 
   const talk = (sessionId ? chat(sessionId) : []).filter(x => x.k === 'user' || x.k === 'bot').slice(-8)
     .map(x => (x.k === 'user' ? 'USER: ' + x.text.slice(0, 1500) : 'CLAUDE: ' + x.text.slice(-1500)));
   add('current_chat', talk.join('\n\n'));
-  add('global_instructions', read(path.join(home, '.claude/CLAUDE.md'), 12000));
+  add('global_instructions', read(path.join(home, '.claude/CLAUDE.md'), 20000));
   if (cwd && cwd !== home) {
     const file = (f, n) => read(path.join(cwd, f), n);
     const claude = file('CLAUDE.md', 4000), other = file('AGENTS.md', 3000);

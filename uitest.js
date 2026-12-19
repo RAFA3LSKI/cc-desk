@@ -652,7 +652,7 @@ async function run() {
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const key = JSON.stringify(await R(`active`)), T = `tabs[${key}]`; await R(`setView(${T}, 'chat')`); await sleep(100);
     await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await sleep(2500);
-    ok(await R(`${T}.ta.value`) === 'BETTER PROMPT', 'box rewritten: ' + await R(`${T}.ta.value`));
+    ok(await R(`${T}.ta.value`) === '[enhanced]\nBETTER PROMPT', 'box rewritten: ' + await R(`${T}.ta.value`));
     ok(await R(`${T}.col.querySelectorAll('.cme').length`) === 0, 'nothing sent');
     await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await sleep(2500);
     ok(await R(`${T}.ta.value`) === 'changed my mind', 'newer text kept');

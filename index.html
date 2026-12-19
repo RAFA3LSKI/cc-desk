@@ -162,6 +162,7 @@
   .cbtn.go { background:var(--accent); border-color:var(--accent); color:#1d1408; font-weight:600; }
   .ccomp { border:1px solid var(--line); background:var(--raise); border-radius:16px; padding:9px 8px 8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px 6px; }
   .ccomp:focus-within { border-color:#4a3a28; }
+  .cenote { white-space:pre-wrap; max-height:120px; overflow-y:auto; font-size:12px; opacity:.7; padding:2px 10px 6px; cursor:pointer; }
   .ccomp textarea { flex:1 0 100%; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 6px; overflow-y:hidden; }
   body.noenh .cenh { display:none; }
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
@@ -610,15 +611,22 @@ async function enhance(t, btn) {
   t.enhancing = true; btn.textContent = mode === 'deep' ? 'Researching…' : 'Enhancing…';
   try {
     const out = await ipc.invoke('enhance', draft, { mode, sessionId: t.sessionId, cwd: t.cwd });
-    if (t.ta.value === draft && t.ta.offsetParent) { const was = document.activeElement; t.ta.focus(); t.ta.select(); document.execCommand('insertText', false, out); if (was && was !== document.body && was !== t.ta) was.focus(); }
+    if (t.ta.value === draft && t.ta.offsetParent) { const was = document.activeElement; t.ta.focus(); t.ta.select(); document.execCommand('insertText', false, out.text); enhNote(t, out.notes); if (was && was !== document.body && was !== t.ta) was.focus(); }
     btn.textContent = label;
   } catch (e) { btn.textContent = 'Enhance failed'; btn.title = e.message; setTimeout(() => { btn.textContent = label; }, 4000); }
   t.enhancing = false;
 }
+// Assumptions and questions from Enhance: shown above the box for you, never part of what is sent. Click to close.
+function enhNote(t, text) {
+  if (t.noteEl) t.noteEl.remove();
+  t.noteEl = null; if (!text) return;
+  const n = t.noteEl = document.createElement('div'); n.className = 'cenote'; n.textContent = text; n.title = 'Not sent. Click to close'; n.onclick = () => enhNote(t);
+  t.ta.closest('.ccomp').before(n);
+}
 function chatSend(t, key) {
   const typed = t.ta.value, imgs = t.drops.splice(0), pastedImgs = t.pasted.splice(0); if (!typed.trim() && !t.attach && !imgs.length) return; // a pasted/dropped image alone can be sent with just Enter
   const text = (imgs.length ? imgs.map(shq).join(' ') + (typed ? ' ' : '') : '') + typed; // dropped images go as their paths: Claude turns them into real [Image #N] attachments
-  drawDrops(t);
+  drawDrops(t); enhNote(t);
   t.ta.value = ''; t.ta.placeholder = 'Reply to Claude…'; t.attach = false;
   // Sent as one bracketed paste, then Enter on its own: typed-fast text plus Enter in one burst counts as a paste and the Enter is swallowed.
   if (text) ipc.send('write', key, '\x1b[200~' + text + '\x1b[201~');
