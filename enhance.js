@@ -84,7 +84,7 @@ const claude = ({ system, input, tools = '', secs, env, pre, cwd }) => new Promi
 const split = (out, draft) => {
   // Loose on purpose: a marker the model dressed up (**bold**, lower case, end of a line) must not leave the notes in the box.
   const [body, ...rest] = out.split(/[#*_` \t]*===\s*notes\s*===[*_` \t:]*|^[#* \t]*(?:notes \(not sent\)|assumptions \(edit before sending\))[*: \t]*$/im);
-  let text = body.trim().replace(/^\[enhanced\]\s*/i, '');
+  let text = body.trim().replace(/^\[enhanced\]\s*/gim, ''); // every old stamp, also one under a chat name
   if (!/^[/!]/.test(draft.trim())) text = /^\[chat:/.test(text) ? text.replace(/\n|$/, '\n[enhanced]\n') : '[enhanced]\n' + text; // a command must stay first; so must a chat name
   if (!body.trim()) throw new Error('empty rewrite'); // keep the draft
   return { text, notes: rest.join('\n').trim() };
@@ -105,6 +105,7 @@ module.exports = async (text, { env, pre = '', cwd, mode = 'quick', notes, sessi
   // The writer reads private notes (and untrusted web notes), so it gets no tools.
   return split(await claude({ system: SYSTEM + (words && `\n\nWording that works well with AI, by field. Use what fits the draft, never force it:\n${words}`) + `\nToday is ${new Date().toISOString().slice(0, 10)}: treat newer facts in the draft or context as real, not as mistakes.`, input: [known, web, 'Rewrite this draft:\n<draft>\n' + text + '\n</draft>'].filter(Boolean).join('\n\n'), secs: 200, env, pre, cwd: home }), text);
 };
+module.exports.split = split;
 if (require.main === module) { // node enhance.js "draft" [--deep]
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)));
   module.exports(process.argv[2], { env, pre: 'unset CLAUDE_CODE_OAUTH_TOKEN; ', cwd: os.homedir(), mode: process.argv.includes('--deep') ? 'deep' : 'quick' })

@@ -37,6 +37,7 @@ const run = async (draft, mode, extra) => {
   assert.deepStrictEqual(r.out, { text: '[enhanced]\nPROMPT BODY', notes: 'assumed X' }, 'notes stay out of the sendable text');
   r = await run('a dressed marker', 'quick');
   assert.deepStrictEqual(r.out, { text: '[enhanced]\nPROMPT BODY', notes: 'assumed Y' }, 'a dressed-up marker still splits');
+  assert.strictEqual(require('./enhance').split('[chat: X]\n[enhanced]\nBODY', 'd').text, '[chat: X]\n[enhanced]\nBODY', 'enhancing twice keeps one stamp');
   await assert.rejects(run('only notes', 'quick'), /empty rewrite/, 'an empty rewrite keeps the draft');
   r = await run('/compact with notes', 'quick');
   assert.strictEqual(r.out.text, 'PROMPT BODY', 'a command stays first');
