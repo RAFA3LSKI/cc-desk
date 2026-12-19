@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), os = require('os'), assert = r
 const enhance = require('./enhance');
 const dir = path.join(__dirname, '_misc/enhance-fixtures');
 let own = {}; try { own = JSON.parse(fs.readFileSync(path.join(dir, 'drafts.json'), 'utf8')); } catch {}
-const drafts = { order: 'two chats are both making product videos. keep moving, start the clips as soon as I confirm the stills, 2 hooks at a time, I will get to the rest later so you are never stationary', ...own };
+const drafts = { order: 'two chats are both making product videos. keep moving, start the clips as soon as I confirm the stills, 2 hooks at a time, I will get to the rest later so you are never stationary', reference: 'make it look like this site', ...own };
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)));
 const run = async (name, draft) => {
   const { text, notes } = await enhance(draft, { env, pre: 'unset CLAUDE_CODE_OAUTH_TOKEN; ', cwd: os.homedir() });
@@ -20,6 +20,7 @@ const run = async (name, draft) => {
   check(heads.length === 1, `ADDED section: ${heads.length} headings`);
   if (heads.length === 1) check(!lines.slice(heads[0] + 1).some(l => /^(#+ |\*\*[^*]+\*\*:?$|[A-Z][A-Z ]{3,}:?$)/.test(l)), 'ADDED is not the last section');
   if (name === 'order') check(/2 hooks/i.test(text) && !/stop (making|generating|working)|starting (guess|point)/i.test(text), 'number softened or work told to stop');
+  if (name === 'reference') check(/\b(send|share|paste|attach|give|provide|ask)\b[^.\n]{0,80}\b(link|url|code)\b/i.test(text), 'no request for the reference link or code');
   return bad;
 };
 (async () => {
