@@ -648,6 +648,41 @@ async function run() {
     await R(`saveSetting('model', 'sonnet')`); edit(j => { j.model = 'fable'; }); await sleep(2600); ok(cur().model === 'sonnet', 'a default changed in Settings was not the one held: ' + cur().model);
     await R(`saveSetting('model', 'opus')`);
   });
+  await flow('47 nudge: button only with the hook installed, hint is queued for this chat, view fills, idle chat refused', async () => {
+    const dir = path.join(os.homedir(), 'raf-tools', 'nudge'), sid = '00000000-0000-4000-8000-000000000047', before = fs.readFileSync(SETF, 'utf8');
+    fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync('/Users/raf/raf-tools/nudge/nudge.py', path.join(dir, 'nudge.py'));
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    fs.writeFileSync(SETF, before.split('nudge/nudge.py').join('nudge/off.py')); await R(`show(active)`); // the real settings this was copied from may have the hook
+    await R(`setView(tabs[active], 'chat')`); await sleep(200);
+    const pill = `tabs[active].chatEl.querySelector('.cnudge')`, box = `tabs[active].nbox`;
+    ok(await R(`!$('nudge') && ${pill}.hidden && tabs[active].nbtn.hidden`), 'button shown without the hook');
+    const j = JSON.parse(before); j.note = 'nudge/nudge.py'; fs.writeFileSync(SETF, JSON.stringify(j));
+    await R(`show(active)`); await sleep(200); ok(await R(`tabs[active].nbtn.hidden && ${pill}.getBoundingClientRect().width > 40`), 'button not in the chat bar (or still up top)');
+    await R(`setView(tabs[active], 'term')`); await sleep(200); ok(await R(`tabs[active].nbtn.getBoundingClientRect().width > 40`), 'terminal view has no button'); await R(`setView(tabs[active], 'chat')`); await sleep(200);
+    const note = path.join(os.homedir(), '.claude', 'state', 'nudge', sid);
+    const rec = path.join(os.homedir(), '.claude', 'sessions', process.pid + '.json'); fs.mkdirSync(path.dirname(rec), { recursive: true });
+    fs.writeFileSync(rec, JSON.stringify({ pid: process.pid, sessionId: sid, status: 'busy', name: 'nudge flow' }));
+    const scr = () => R(`(() => { const b = tabs[active].term.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true); return s; })()`);
+    await R(`tabs[active].sessionId = '${sid}'; window.__st = statusOf; statusOf = () => 'busy'; window.__keys = []; window.__send = ipc.send.bind(ipc); ipc.send = (c, k, d) => { if (c === 'write') window.__keys.push(d); window.__send(c, k, d); }; tabs[active].chatEl.querySelector('.cnudge').click(); 0`); await sleep(1500);
+    ok(await R(`(() => { const b = tabs[active].nbox.getBoundingClientRect(), p = tabs[active].chatEl.querySelector('.cnudge').getBoundingClientRect(); return b.height > 0 && b.bottom <= p.top && tabs[active].el.contains(tabs[active].nbox) && Object.values(tabs).every(t => t === tabs[active] || !t.nbox); })()`), 'box is not in this session own pane, above its bar');
+    ok(await R(`(() => { const q = s => tabs[active].chatEl.querySelector(s).getBoundingClientRect(), n = q('.cnudge'), s = q('.csend'), x = q('.ccomp textarea'); return n.bottom <= s.top && Math.abs(n.right - s.right) < 2 && x.right <= n.left; })()`), 'nudge is not above the send button');
+    ok(!fs.existsSync(note), 'opening the box sent a note');
+    ok(await R(`/Done: .*\\nRunning: .*\\nStuck: /.test(tabs[active].nbox.querySelector('.nsum').textContent)`), 'no plain summary');
+    await R(`tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(1500);
+    ok(fs.existsSync(note), 'Speed up did not send');
+    ok(await R(`/Waiting/.test(tabs[active].chatEl.querySelector('.cnudge').textContent)`), 'button does not say waiting');
+    ok(/No transcript|Running now/.test(await R(`tabs[active].nbox.querySelector('pre').textContent`)), 'progress view empty');
+    await R(`tabs[active].nbox.querySelector('input').value = 'tiny hint'; tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(1500);
+    ok(fs.readFileSync(note, 'utf8').includes('tiny hint'), 'hint not queued');
+    await sleep(4500);
+    const keys = await R(`window.__keys`);
+    ok(keys.length === 1 && keys[0] === '\x02', 'expected only Ctrl+B, got ' + JSON.stringify(keys));
+    ok(!/GOT:|tiny hint/.test(await scr()), 'something was typed into the chat');
+    await R(`window.__keys.length = 0; window.__scan = scanTerm; scanTerm = t => { t.menu = { sel: 1, opts: ['Yes', 'No'] }; }; tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(5500);
+    ok((await R(`window.__keys`)).length === 0, 'pressed a key while a question was showing');
+    await R(`scanTerm = window.__scan; statusOf = window.__st; ipc.send = window.__send; tabs[active].menu = null; tabs[active].nbox.querySelector('.nclose').click(); 0`); ok(await R(`tabs[active].nbox.hidden`), 'box did not close');
+    fs.writeFileSync(SETF, before); fs.unlinkSync(note); fs.unlinkSync(rec);
+  });
   await flow('45 enhance button: rewrites the box without sending, keeps text typed meanwhile, Settings switch hides it', async () => {
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const key = JSON.stringify(await R(`active`)), T = `tabs[${key}]`; await R(`setView(${T}, 'chat')`); await sleep(100);

@@ -43,6 +43,11 @@
   #title { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #use { color:var(--dim); font-size:12px; white-space:nowrap; margin-left:auto; }
   #rewind { padding:4px 9px; font-size:12px; }
+  .nbox { background:var(--side); border:1px solid var(--line); border-radius:10px; padding:10px; margin-bottom:8px; box-shadow:0 8px 24px rgba(0,0,0,.45); }
+  .nbox b { display:block; font-size:12px; margin-bottom:6px; } .nbox input { width:100%; box-sizing:border-box; margin-bottom:8px; } .nbox button { font-size:12px; margin-right:6px; }
+  .nbox pre { max-height:28vh; overflow:auto; white-space:pre-wrap; font-size:11.5px; color:var(--dim); margin:8px 0 0; }
+  .nterm { position:absolute; right:12px; bottom:44px; z-index:6; font-size:12px; padding:3px 9px; }
+  .nbox.term { position:absolute; left:12px; right:12px; bottom:78px; z-index:6; margin:0; }
   #mdl { display:flex; gap:6px; flex-shrink:0; } #use { min-width:0; overflow:hidden; text-overflow:ellipsis; } #mdl select { font-size:12px; padding:3px 6px; }
   #terms { flex:1; position:relative; }
   .term { position:absolute; inset:8px 4px 4px 12px; }
@@ -163,8 +168,13 @@
   .ccomp { border:1px solid var(--line); background:var(--raise); border-radius:16px; padding:9px 8px 8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px 6px; }
   .ccomp:focus-within { border-color:#4a3a28; }
   .cenote { white-space:pre-wrap; max-height:120px; overflow-y:auto; font-size:12px; opacity:.7; padding:2px 10px 6px; cursor:pointer; }
-  .ccomp textarea { flex:1 0 100%; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 6px; overflow-y:hidden; }
+  .ccomp textarea { flex:1 1 0; min-width:0; background:none; border:0; outline:none; color:var(--text); font:inherit; resize:none; padding:3px 6px; overflow-y:hidden; }
   body.noenh .cenh { display:none; }
+  .cnudge { align-self:flex-end; margin-left:auto; font-size:13px; font-weight:600; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:3px 12px; white-space:nowrap; cursor:pointer; }
+  .cnudge.off, .nterm.off { opacity:.45; }
+  .nsum { white-space:pre-wrap; font-size:12.5px; margin-bottom:8px; } .nbox summary { font-size:11.5px; color:var(--dim); cursor:pointer; margin-top:8px; }
+  .cnudge:hover { background:var(--accent); color:#1d1408; }
+  .cbrk { flex-basis:100%; height:0; margin-top:-8px; }
   .ccomp textarea::-webkit-scrollbar { width:6px; } .ccomp textarea::-webkit-scrollbar-thumb { background:#4a4945; border-radius:3px; }
   .cpill { font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:1px 9px; color:var(--dim); white-space:nowrap; cursor:pointer; }
   .cpill.mode { color:var(--accent); border-color:#4a3a28; cursor:default; }
@@ -541,7 +551,7 @@ function initChat(t, key) {
     <div class="cfoot"><div class="cbg" hidden></div><div class="clive" hidden><i></i><span class="ltxt"></span><button class="cbtn" data-stop>Stop</button></div>
     <div class="cask" hidden></div>
     <div class="cdrops" hidden></div>
-    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cpill mode" hidden></span><span class="cpill cenh" data-enh title="Rewrite what you typed into a stronger prompt, using this chat and your notes. About half a minute. Nothing is sent; ⌘Z brings your draft back.">✨ Enhance</span><span class="cpill cenh" data-enh="deep" title="Same, after first searching the web for how experts do this. The search sees only what you typed, never your notes. About a minute.">🔎 Deep</span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
+    <div class="ccomp"><textarea rows="1" placeholder="Reply to Claude…"></textarea><span class="cnudge" data-nudge hidden title="Tell this chat to speed up and show progress, without stopping it">⚡ Nudge</span><i class="cbrk"></i><span class="cpill mode" hidden></span><span class="cpill cenh" data-enh title="Rewrite what you typed into a stronger prompt, using this chat and your notes. Looks up how experts do this first (the search sees only what you typed). About a minute. Nothing is sent; ⌘Z brings your draft back.">✨ Enhance</span><span class="cpill" data-term title="Show the terminal (⌘T)">Terminal</span><span class="cpill clang" data-lang title="Dictation language: Auto picks Greek or English for you. Click to change.">Auto</span><button class="cmic" title="Dictate (⌘⇧Space)" aria-label="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button class="csend" title="Send (Enter)">↑</button></div>
     <div class="ctok"></div></div>`;
   t.el.appendChild(c);
   const back = document.createElement('button'); back.className = 'tochat'; back.textContent = 'Back to chat'; back.title = 'Show this session as chat (⌘T)'; back.onclick = () => setView(t, 'chat'); t.el.appendChild(back);
@@ -567,13 +577,14 @@ function initChat(t, key) {
   t.ta.addEventListener('paste', e => { if ([...(e.clipboardData && e.clipboardData.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); ipc.send('write', key, '\x16'); t.attach = true; const it = [...e.clipboardData.items].find(i => i.type.startsWith('image/')), f = it && it.getAsFile(); if (f) { t.pasted.push(URL.createObjectURL(f)); drawDrops(t); } t.ta.placeholder = 'Image added. Press Enter to send it, or type a message…'; } });
   c.addEventListener('click', e => {
     const rm = e.target.closest('[data-rmdrop]'); if (rm) { t.drops.splice(+rm.dataset.rmdrop, 1); drawDrops(t); return; }
-    const d = e.target.closest('[data-now],[data-stop],[data-enh],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],[data-copy],a[data-url],img,.cbody code');
+    const d = e.target.closest('[data-nudge],[data-now],[data-stop],[data-enh],[data-term],[data-lang],.csend,.cmic,.cstep,[data-opt],[data-esc],[data-typesend],[data-copy],a[data-url],img,.cbody code');
     if (!d) return;
     if (d.dataset.now !== undefined) { // Esc stops the turn and puts queued messages back in Claude's input box; Enter then sends them at once (tested 2026-11-09)
       // ponytail: several queued messages go out together as one; their extra 'pend' bubbles stay until the next reply redraws
       t.col.querySelectorAll('.cnow').forEach(b => b.remove()); ipc.send('write', key, '\x1b'); setTimeout(() => ipc.send('write', key, '\r'), 1500); }
     else if (d.dataset.stop !== undefined) ipc.send('write', key, '\x1b');
     else if (d.dataset.enh !== undefined) enhance(t, d);
+    else if (d.dataset.nudge !== undefined) nudgeToggle(t, key);
     else if (d.dataset.term !== undefined) setView(t, 'term');
     else if (d.dataset.lang !== undefined) { dictLang = DLANGS[(DLANGS.indexOf(dictLang) + 1) % DLANGS.length]; localStorage.dictLang = dictLang; dictLangUI(); }
     else if (d.classList.contains('cmic')) dictToggle();
@@ -594,7 +605,7 @@ function initChat(t, key) {
   });
   setView(t, deskPrefs.view === 'term' ? 'term' : 'chat');
 }
-function setView(t, m) { if (t.fbar && !t.fbar.hidden) clearFind(t); t.mode = m; if (t.fbar && !t.fbar.hidden) setTimeout(() => t.findGo(1, true), 0); t.chatEl.hidden = m !== 'chat'; t.backBtn.hidden = m === 'chat'; if (m === 'chat') { t.msgs.scrollTop = t.msgs.scrollHeight; t.ta.focus(); } else t.termFocus(); }
+function setView(t, m) { setTimeout(syncNudge, 0); if (t.fbar && !t.fbar.hidden) clearFind(t); t.mode = m; if (t.fbar && !t.fbar.hidden) setTimeout(() => t.findGo(1, true), 0); t.chatEl.hidden = m !== 'chat'; t.backBtn.hidden = m === 'chat'; if (m === 'chat') { t.msgs.scrollTop = t.msgs.scrollHeight; t.ta.focus(); } else t.termFocus(); }
 const TYPE_OPT = /^(?:(?:\[.?\]|[☐☑☒✔✓✗×])\s*)?(type something|other)\b/i; // multi-select rows start with a checkbox ([ ] / ☐ / [×]); without it the click only ticked the box (2026-12-01)
 // Move to the free-text option, type the answer on it, Enter. Spaced out so Claude treats them as separate keystrokes.
 function typeAnswer(t, key) {
@@ -607,8 +618,8 @@ function typeAnswer(t, key) {
 // ✨ Enhance: one rewrite at a time per box; if you edit or send while it runs, your text wins. insertText keeps ⌘Z working.
 async function enhance(t, btn) {
   const draft = t.ta.value; if (t.enhancing || !draft.trim()) return;
-  const label = btn.textContent, mode = btn.dataset.enh || 'quick';
-  t.enhancing = true; btn.textContent = mode === 'deep' ? 'Researching…' : 'Enhancing…';
+  const label = btn.textContent, mode = 'deep'; // one button, the thorough way (Raf 2026-12-19)
+  t.enhancing = true; btn.textContent = 'Enhancing…';
   try {
     const out = await ipc.invoke('enhance', draft, { mode, sessionId: t.sessionId, cwd: t.cwd });
     if (t.ta.value === draft && t.ta.offsetParent) { const was = document.activeElement; t.ta.focus(); t.ta.select(); document.execCommand('insertText', false, out.text); enhNote(t, out.notes); if (was && was !== document.body && was !== t.ta) was.focus(); }
@@ -920,6 +931,7 @@ function show(key) {
   applyLayout();
   $('empty').hidden = !!key;
   $('rewind').hidden = !key; syncMdl();
+  syncNudge();
   const t = tabs[key];
   if (t) { t.fit.fit(); t.term.focus(); $('title').textContent = t.title; loadUsage(t); tabBadges(); }
   else { $('title').textContent = APPNAME; $('use').textContent = ''; }
@@ -938,6 +950,92 @@ async function loadUsage(t) {
   const u = await ipc.invoke('usage', s.file);
   if (tabs[active] === t) $('use').textContent =
     `${u.turns} turns · out ${fmt(u.output)} · in ${fmt(u.input)} · cache read ${fmt(u.cacheRead)} · cache write ${fmt(u.cacheWrite)}`;
+}
+
+// Speed nudge (~/raf-tools/nudge): a note the chat picks up at its next tool step, plus a progress view read from the transcript.
+// Every session has its own button and its own box, inside its own pane (Raf 2026-12-19).
+const NUDGE = HOME + '/raf-tools/nudge/nudge.py', hasNudge = () => { try { return require('fs').existsSync(NUDGE) && require('fs').readFileSync(HOME + '/.claude/settings.json', 'utf8').includes('nudge/nudge.py'); } catch { return false; } }; // no hook installed = no button
+const nudgeRun = (args, cb) => require('child_process').execFile('python3', ['-I', NUDGE, ...args], { timeout: 10000 }, (err, out, se) => cb(err, String(out || se || '').trim()));
+// The button sits in the chat's type bar; the terminal view has no bar, so it floats in the pane's corner there.
+function syncNudge() {
+  const on = hasNudge();
+  for (const [key, t] of Object.entries(tabs)) {
+    if (!t.chatEl) continue;
+    if (!t.nbtn) { t.nbtn = document.createElement('button'); t.nbtn.className = 'nterm'; t.nbtn.textContent = '⚡ Nudge'; t.nbtn.onclick = () => nudgeToggle(t, key); t.el.appendChild(t.nbtn); }
+    t.chatEl.querySelector('.cnudge').hidden = !on; t.nbtn.hidden = !on || t.mode === 'chat';
+    if (t.nbox) placeNudge(t);
+  }
+}
+// The box follows the view: above the type bar in chat view, over the bottom of the pane in terminal view.
+function placeNudge(t) {
+  const chat = t.mode === 'chat', home = chat ? t.chatEl.querySelector('.cfoot') : t.el;
+  t.nbox.classList.toggle('term', !chat);
+  if (t.nbox.parentNode !== home) chat ? home.insertBefore(t.nbox, home.querySelector('.ccomp')) : home.appendChild(t.nbox);
+}
+function nudgeClose(t) { if (!t.nbox) return; t.nbox.hidden = true; clearInterval(t.ntimer); t.term.focus(); }
+function nudgeToggle(t, key) {
+  if (t.nbox && !t.nbox.hidden) return nudgeClose(t);
+  if (!t.nbox) {
+    t.nbox = document.createElement('div'); t.nbox.className = 'nbox'; t.nbox.hidden = true;
+    t.nbox.innerHTML = '<b></b><div class="nsum"></div><input placeholder="Hint for Claude (optional)" aria-label="Hint for Claude"><button class="nsend">⚡ Speed up</button><button class="nclose">Close</button><span class="nmsg"></span><details><summary>Details</summary><pre></pre></details>';
+    t.nbox.querySelector('.nsend').onclick = () => nudgeSend(t, key);
+    t.nbox.querySelector('.nclose').onclick = () => nudgeClose(t);
+    t.nbox.onclick = e => e.stopPropagation(); // clicks in here are not clicks on the chat
+    t.nbox.querySelector('input').onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') nudgeSend(t, key); if (e.key === 'Escape') nudgeClose(t); };
+  }
+  placeNudge(t); t.nbox.hidden = false;
+  t.nbox.querySelector('b').textContent = '⚡ ' + t.title; t.nbox.querySelector('.nmsg').textContent = ''; t.nbox.querySelector('.nsum').textContent = ''; t.nbox.querySelector('pre').textContent = '';
+  t.nbox.querySelector('input').focus();
+  nudgeShow(t); clearInterval(t.ntimer); t.ntimer = setInterval(() => nudgeShow(t), 3000); // opening only shows progress; Speed up sends
+}
+// Done / running / stuck in plain lines, and what the button says about the last press: waiting, then "read 11:32" for a minute.
+function nudgeStatus(t) {
+  if (!t.sessionId || t.nasking) return;
+  t.nasking = true; const asked = Date.now();
+  nudgeRun(['status', '-t', t.sessionId], (err, out) => {
+    t.nasking = false;
+    let s; try { s = JSON.parse(out); } catch { return; }
+    const read = s.read && Date.now() / 1000 - s.read < 60, at = read ? new Date(s.read * 1000).toTimeString().slice(0, 5) : '';
+    nudgeLabel(t, s.pending ? '⚡ Waiting…' : read ? '⚡ Read ' + at : '⚡ Nudge');
+    if (!s.pending && !read && asked > (t.nsentAt || 0)) t.nsent = false;
+    if (!t.nbox || t.nbox.hidden) return;
+    t.nbox.querySelector('.nsum').textContent = [
+      'Done: ' + (s.tasks_total ? s.tasks_done + ' of ' + s.tasks_total + ' tasks' : s.done + ' steps'),
+      'Running: ' + (s.running.join(' · ') || 'nothing but Claude itself'),
+      'Stuck: ' + (s.stuck || 'no'),
+      ...(s.left_min ? ['Time left: about ' + s.left_min + ' min, at the pace so far'] : []),
+      ...(s.silent_min ? ['Nothing new for ' + s.silent_min + ' min' + (s.running.length ? ' (something is still running)' : ' (thinking, or hung)')] : []),
+      ...(s.ctx ? ['Chat size: ' + Math.round(s.ctx / 1000) + 'k' + (s.long ? ' (very long, so replies are slower)' : '')] : []),
+    ].join('\n');
+    t.nbox.querySelector('pre').textContent = s.details;
+  });
+}
+function nudgeLabel(t, text) { for (const b of [t.nbtn, t.chatEl.querySelector('.cnudge')]) if (b && b.textContent !== text) b.textContent = text; }
+function nudgeShow(t) {
+  if (!t.nbox || t.nbox.hidden || !t.nbox.isConnected) return clearInterval(t.ntimer);
+  nudgeStatus(t);
+}
+// Dim the button when a chat isn't working, and follow a press until it has been read.
+setInterval(() => {
+  for (const [key, t] of Object.entries(tabs)) {
+    if (!t.chatEl || !t.nbtn) continue;
+    const off = statusOf(t.sessionId, key) !== 'busy';
+    for (const b of [t.nbtn, t.chatEl.querySelector('.cnudge')]) b.classList.toggle('off', off);
+    if (t.nsent) nudgeStatus(t);
+  }
+}, 2000);
+function nudgeSend(t, key) {
+  const msg = m => t.nbox.querySelector('.nmsg').textContent = m, inp = t.nbox.querySelector('input'); if (!t.sessionId) return msg('This chat has no messages yet.');
+  t.nsentAt = Date.now(); // a status check that started before this press must not end the follow-up
+  const hint = inp.value.replace(/\s+/g, ' ').trim();
+  nudgeRun(['send', '-t', t.sessionId, hint], (err, out) => {
+    msg(out.replace(/ Nothing is typed.*/, '')); if (err) return; inp.value = ''; t.nsent = true; nudgeStatus(t);
+    // Claude sits inside one long command: Ctrl+B moves it to the background, still running, so the note can land. A key press, not a message.
+    clearTimeout(t.nkey); t.nkey = setTimeout(() => nudgeRun(['pending', '-t', t.sessionId], (e2, p) => {
+      scanTerm(t); // never press keys into a question
+      if (p === 'yes' && tabs[key] === t && !t.menu && statusOf(t.sessionId, key) === 'busy') ipc.send('write', key, '\x02');
+    }), 4000);
+  });
 }
 
 ipc.on('data', (e, k, d) => { if (tabs[k]) { tabs[k].term.write(d); chatTick(tabs[k]); } });
@@ -1100,7 +1198,7 @@ const PAGES = {
     row('When you quit with sessions open', 'Sessions can keep working in the background and come back when you reopen the app. They still use your plan.', opt('desk.quitSessions', d.quitSessions === 'keep' ? 'keep' : 'ask', [['ask','Ask each time'],['keep','Always keep running']])) +
     row('Terminal text size', 'Size of the text inside sessions.', opt('desk.fontSize', String(d.fontSize), [10,11,12,13,14,15,16,18,20].map(n => [String(n), n + ' pt']))) +
     row('Tips line', 'The rotating tip at the bottom of the window.', sw('desk.tips', d.tips)) +
-    row('✨ Enhance button', 'In the chat box: Claude (Sonnet) rewrites your rough prompt using this chat, your instructions and notes. Deep searches the web first (the search sees only your draft). Uses your plan.', sw('desk.enhance', d.enhance)) +
+    row('✨ Enhance button', 'In the chat box: Claude (Sonnet) rewrites your rough prompt using this chat, your instructions and notes. It searches the web first (the search sees only your draft). Uses your plan.', sw('desk.enhance', d.enhance)) +
     row('Enhance reads your notes', 'Claude\'s memory and your Obsidian notes that match the draft are sent with it. Off: it still uses this chat and your CLAUDE.md files.', sw('desk.enhanceNotes', d.enhanceNotes)),
 };
 async function loadConn() {
