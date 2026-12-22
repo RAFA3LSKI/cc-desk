@@ -51,6 +51,8 @@ async function run() {
   const win = BrowserWindow.getAllWindows()[0], wc = win.webContents;
   wc.on('console-message', (e, lvl, msg) => lvl >= 3 && jserr.push(msg));
   const R = js => wc.executeJavaScript(js);
+  // wait for the result, not a fixed time: a busy Mac made flows fail on and off (2026-12-22)
+  const until = async (js, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await R(js)) return true; return false; };
   const flow = async (name, fn) => { fails = []; try { await fn(); } catch (e) { fails.push('EXC ' + e.message + (jserr.length ? ' JSERR ' + jserr.slice(-2).join(' / ') : '')); } results.push([name, fails.length ? 'FAIL' : 'PASS', fails.join(' | ')]); if (process.env.UI_VERBOSE) console.log(name, fails.length ? 'FAIL ' + fails.join(' | ') : 'PASS'); };
   const note = (name, why) => results.push([name, 'NOT_TESTED', why]);
   await new Promise(r => wc.isLoading() ? wc.once('did-finish-load', r) : r()); await sleep(2000);
@@ -367,8 +369,9 @@ async function run() {
     await R(`scanTerm(tabs[active]), 0`); const qm = JSON.parse(await R(`JSON.stringify(tabs[active].menu)`) || 'null');
     ok(qm && qm.opts.map(o => o.label).join('|') === 'Wrinkles/fine lines (Recommended)|Dark spots|Type something.|Chat about this' && qm.sel === 0 && /Q2: which pain point/.test(qm.q), 'question menu with descriptions not read: ' + JSON.stringify(qm));
     const ty = JSON.parse(await R(`(async () => { const t = tabs[active], btn = [...t.ask.querySelectorAll('[data-opt]')].find(b => /^Type something/.test(b.textContent)); if (!btn) return JSON.stringify({ err: 'no Type button' });
-      btn.click(); const inp = t.ask.querySelector('.ctype'); if (!inp) return JSON.stringify({ err: 'no text box' }); inp.value = 'purple dragon'; __w.length = 0;
+      window.__sc = scanTerm; btn.click(); scanTerm = () => {}; const inp = t.ask.querySelector('.ctype'); if (!inp) return JSON.stringify({ err: 'no text box' }); inp.value = 'purple dragon'; __w.length = 0;
       t.ask.querySelector('[data-typesend]').click(); await new Promise(r => setTimeout(r, 600)); return JSON.stringify({ w: __w.join(''), hidden: t.ask.hidden }); })()`));
+    await R(`scanTerm = window.__sc; 0`);
     ok(ty.w === '\x1b[B\x1b[Bpurple dragon\r' && ty.hidden, 'Type something box: ' + JSON.stringify(ty));
     for (const box of ['[ ] ', '☐ ', '[×] ']) { // multi-select question: every row has a checkbox, Type something has no full stop
       await screen('Q1: which pairs?\r\n\r\n❯ 1. [ ] Pair A\r\n  2. [ ] Pair B\r\n  3. ' + box + 'Type something\r\n' + '─'.repeat(40) + '\r\n  4. Chat about this\r\n\r\nEnter to select · Esc to cancel');
@@ -663,18 +666,18 @@ async function run() {
     const rec = path.join(os.homedir(), '.claude', 'sessions', process.pid + '.json'); fs.mkdirSync(path.dirname(rec), { recursive: true });
     fs.writeFileSync(rec, JSON.stringify({ pid: process.pid, sessionId: sid, status: 'busy', name: 'nudge flow' }));
     const scr = () => R(`(() => { const b = tabs[active].term.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true); return s; })()`);
-    await R(`tabs[active].sessionId = '${sid}'; window.__st = statusOf; statusOf = () => 'busy'; window.__keys = []; window.__send = ipc.send.bind(ipc); ipc.send = (c, k, d) => { if (c === 'write') window.__keys.push(d); window.__send(c, k, d); }; tabs[active].chatEl.querySelector('.cnudge').click(); 0`); await sleep(1500);
+    await R(`tabs[active].sessionId = '${sid}'; window.__st = statusOf; statusOf = () => 'busy'; window.__keys = []; window.__send = ipc.send.bind(ipc); ipc.send = (c, k, d) => { if (c === 'write') window.__keys.push(d); window.__send(c, k, d); }; tabs[active].chatEl.querySelector('.cnudge').click(); 0`); await until(`/Done: /.test((tabs[active].nbox && tabs[active].nbox.querySelector('.nsum') || {}).textContent || '')`);
     ok(await R(`(() => { const b = tabs[active].nbox.getBoundingClientRect(), p = tabs[active].chatEl.querySelector('.cnudge').getBoundingClientRect(); return b.height > 0 && b.bottom <= p.top && tabs[active].el.contains(tabs[active].nbox) && Object.values(tabs).every(t => t === tabs[active] || !t.nbox); })()`), 'box is not in this session own pane, above its bar');
     ok(await R(`(() => { const q = s => tabs[active].chatEl.querySelector(s).getBoundingClientRect(), n = q('.cnudge'), s = q('.csend'), x = q('.ccomp textarea'); return n.bottom <= s.top && Math.abs(n.right - s.right) < 2 && x.right <= n.left; })()`), 'nudge is not above the send button');
     ok(!fs.existsSync(note), 'opening the box sent a note');
     ok(await R(`/Done: .*\\nRunning: .*\\nStuck: /.test(tabs[active].nbox.querySelector('.nsum').textContent)`), 'no plain summary');
-    await R(`tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(1500);
+    await R(`tabs[active].nbox.querySelector('.nsend').click(); 0`); await until(`/Waiting/.test(tabs[active].chatEl.querySelector('.cnudge').textContent) && /No transcript|Running now/.test(tabs[active].nbox.querySelector('pre').textContent)`);
     ok(fs.existsSync(note), 'Speed up did not send');
     ok(await R(`/Waiting/.test(tabs[active].chatEl.querySelector('.cnudge').textContent)`), 'button does not say waiting');
     ok(/No transcript|Running now/.test(await R(`tabs[active].nbox.querySelector('pre').textContent`)), 'progress view empty');
-    await R(`tabs[active].nbox.querySelector('input').value = 'tiny hint'; tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(1500);
+    await R(`tabs[active].nbox.querySelector('input').value = 'tiny hint'; tabs[active].nbox.querySelector('.nsend').click(); 0`); for (let i = 0; i < 200 && !(fs.existsSync(note) && fs.readFileSync(note, 'utf8').includes('tiny hint')); i++) await sleep(100);
     ok(fs.readFileSync(note, 'utf8').includes('tiny hint'), 'hint not queued');
-    await sleep(4500);
+    await until(`window.__keys.length > 0`); await sleep(1500); // then long enough to catch a second key
     const keys = await R(`window.__keys`);
     ok(keys.length === 1 && keys[0] === '\x02', 'expected only Ctrl+B, got ' + JSON.stringify(keys));
     ok(!/GOT:|tiny hint/.test(await scr()), 'something was typed into the chat');
@@ -686,10 +689,10 @@ async function run() {
   await flow('45 enhance button: rewrites the box without sending, keeps text typed meanwhile, Settings switch hides it', async () => {
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const key = JSON.stringify(await R(`active`)), T = `tabs[${key}]`; await R(`setView(${T}, 'chat')`); await sleep(100);
-    await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await sleep(2500);
+    await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await until(`!${T}.enhancing && ${T}.ta.value !== 'rough draft'`);
     ok(await R(`${T}.ta.value`) === '[enhanced]\nBETTER PROMPT', 'box rewritten: ' + await R(`${T}.ta.value`));
     ok(await R(`${T}.col.querySelectorAll('.cme').length`) === 0, 'nothing sent');
-    await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await sleep(2500);
+    await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await until(`!${T}.enhancing`);
     ok(await R(`${T}.ta.value`) === 'changed my mind', 'newer text kept');
     const shown = () => R(`getComputedStyle(${T}.chatEl.querySelector('.cenh')).display !== 'none'`);
     await R(`saveSetting('desk.enhance', false)`); await sleep(400); ok(!await shown(), 'switch off hides it');
@@ -783,6 +786,25 @@ async function run() {
     await R(`tabs[${J(nk)}].sessionId = '44444444-4444-4444-8444-000000000001'; sessions.unshift({ id: tabs[${J(nk)}].sessionId, title: 'cont', cwd: ${J(H)}, empty: false, mtime: Date.now() }); handoffLast = 0; autoHandoff()`); await sleep(500);
     ok(await R(`!tabs[${J(old)}] && !!tabs[${J(nk)}]`), 'old chat not closed after the new one started');
     await R(`closeTab(${J(nk)}); closeTab(${J(other)})`);
+  });
+  await flow('48 prompt upgrade: an accepted rewrite opens its own chat once and the old one closes after it starts', async () => {
+    const H = os.homedir(), state = path.join(H, '.claude/state'), J = JSON.stringify; fs.mkdirSync(state, { recursive: true });
+    const file = path.join(H, 'up.md'); fs.writeFileSync(file, '[enhanced]\nbuild it\n');
+    const sid = '55555555-5555-4555-8555-000000000001', list = path.join(state, 'upgrade-open.json');
+    await R(`$('new').click()`); await sleep(600); const old = await R(`active`);
+    await R(`tabs[${J(old)}].sessionId = ${J(sid)}`);
+    fs.writeFileSync(list, J({ [sid]: { file, cwd: H, ts: Date.now() / 1000, used: false } }));
+    const before = await R(`Object.keys(tabs)`);
+    await R(`handoffBusy = false; handoffLast = 0; autoHandoff()`); await sleep(1500);
+    const made = (await R(`Object.keys(tabs)`)).filter(k => !before.includes(k)), nk = made[0];
+    ok(made.length === 1, 'expected one upgraded tab, got ' + made.length); ok(JSON.parse(fs.readFileSync(list, 'utf8'))[sid].used, 'entry not marked used');
+    const argv = fs.readFileSync(path.join(H, 'argv'), 'utf8'), at = argv.lastIndexOf('[chat: ');
+    ok(at >= 0 && argv.slice(at).includes('[enhanced]') && argv.slice(at).includes(file), 'first message is not the upgraded prompt: ' + argv.slice(at, at + 200));
+    await R(`handoffBusy = false; handoffLast = 0; autoHandoff()`); await sleep(800);
+    ok((await R(`Object.keys(tabs)`)).length === before.length + 1, 'opened twice'); ok(await R(`!!tabs[${J(old)}]`), 'old chat closed before the new one started');
+    await R(`tabs[${J(nk)}].sessionId = '66666666-6666-4666-8666-000000000001'; sessions.unshift({ id: tabs[${J(nk)}].sessionId, title: 'up', cwd: ${J(H)}, empty: false, mtime: Date.now() }); handoffLast = 0; autoHandoff()`); await sleep(500);
+    ok(await R(`!tabs[${J(old)}] && !!tabs[${J(nk)}]`), 'old chat not closed after the new one started');
+    await R(`closeTab(${J(nk)})`);
   });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);

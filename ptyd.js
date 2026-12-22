@@ -35,7 +35,7 @@ function server() {
   let emptySince = Date.now();
   const handle = (m, c) => {
     const s = S.get(m.key);
-    if (m.t === 'hello') out({ t: 'hello', proto: PROTO, count: S.size }, c);
+    if (m.t === 'hello') out({ t: 'hello', proto: PROTO, count: S.size, snapshot: true }, c);
     else if (m.t === 'list') out({ t: 'list', items: [...S].map(([key, x]) => ({ key, pid: x.p.pid, meta: x.meta })) }, c);
     else if (m.t === 'open') {
       try {
@@ -47,6 +47,7 @@ function server() {
         out({ t: 'opened', key: m.key, pid: p.pid }, c);
       } catch (e) { log('open failed ' + e.message); out({ t: 'opened', key: m.key, error: e.message }, c); }
     }
+    else if (m.t === 'snapshot' && s) out({ t: 'snapshot', key: m.key, d: s.buf.join(''), size: s.size }, c);
     else if (m.t === 'attach' && s) { // replay what was on screen, then a size change makes the program redraw itself cleanly
       out({ t: 'data', key: m.key, d: s.buf.join('') }, c);
       const cols = m.cols || s.cols, rows = m.rows || s.rows; s.cols = cols; s.rows = rows;

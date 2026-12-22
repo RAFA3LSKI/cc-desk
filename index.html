@@ -207,7 +207,7 @@
     <input id="q" placeholder="Search sessions…">
   </div>
   <div id="list"></div>
-  <div id="acctRow"><button id="acct"><span id="acctMail">Account</span><span id="acctPlan"></span></button><button id="optBtn" title="Options" aria-label="Options">⚙︎</button></div>
+  <div id="acctRow"><button id="acct"><span id="acctMail">Account</span><span id="acctPlan"></span></button><button id="recoveryBtn" title="Local session recovery" aria-label="Recovery">Recovery</button><button id="optBtn" title="Options" aria-label="Options">⚙︎</button></div>
 </div>
 <div id="main">
   <div id="bar"><button id="sideBtn" title="Hide or show the sidebar (⌘B)" aria-label="Toggle sidebar"><svg width="16" height="13" viewBox="0 0 16 13" fill="none" stroke="currentColor" aria-hidden="true"><rect x=".5" y=".5" width="15" height="12" rx="1.5"/><path d="M5.5 1v11"/></svg></button><span id="title">CC Desk</span><span id="use"></span><div id="desks"><button data-desk="0" title="Desk 1">Desk 1</button><button data-desk="1" title="Desk 2">Desk 2</button><button data-desk="2" title="Desk 3">Desk 3</button><button data-desk="3" title="Desk 4">Desk 4</button></div><div id="layouts"><button data-l="one" title="One session" aria-label="One session"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="18" height="13" rx="1"/></svg></button><button data-l="cols2" title="Side by side" aria-label="Side by side"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="8.5" height="13" rx="1"/><rect x="9.5" y="0" width="8.5" height="13" rx="1"/></svg></button><button data-l="rows2" title="Top and bottom" aria-label="Top and bottom"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="18" height="6" rx="1"/><rect x="0" y="7" width="18" height="6" rx="1"/></svg></button><button data-l="cols3" title="Three side by side" aria-label="Three side by side"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="5.3" height="13" rx="1"/><rect x="6.3" y="0" width="5.4" height="13" rx="1"/><rect x="12.7" y="0" width="5.3" height="13" rx="1"/></svg></button><button data-l="top1" title="One on top, two below" aria-label="One on top, two below"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="18" height="6" rx="1"/><rect x="0" y="7" width="8.5" height="6" rx="1"/><rect x="9.5" y="7" width="8.5" height="6" rx="1"/></svg></button><button data-l="bottom1" title="Two on top, one below" aria-label="Two on top, one below"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="8.5" height="6" rx="1"/><rect x="9.5" y="0" width="8.5" height="6" rx="1"/><rect x="0" y="7" width="18" height="6" rx="1"/></svg></button><button data-l="grid4" title="Four, two by two" aria-label="Four, two by two"><svg width="18" height="13" viewBox="0 0 18 13" fill="currentColor" aria-hidden="true"><rect x="0" y="0" width="8.5" height="6" rx="1"/><rect x="9.5" y="0" width="8.5" height="6" rx="1"/><rect x="0" y="7" width="8.5" height="6" rx="1"/><rect x="9.5" y="7" width="8.5" height="6" rx="1"/></svg></button><button data-l="mine" id="mine" title="My layout: click applies it, right-click saves the current layout (sizes included) as it" aria-label="My layout">★</button><button id="addPane" title="Add a pane (⌘D splits the current one)" aria-label="Add a pane">+</button><input id="nPanes" type="number" min="1" max="16" title="Panes: type a number to lay out that many evenly" aria-label="Number of panes"></div>
@@ -247,6 +247,7 @@ const { FitAddon } = require('@xterm/addon-fit');
 const { SearchAddon } = require('@xterm/addon-search');
 const HOME = require('os').homedir();
 const $ = id => document.getElementById(id);
+$('recoveryBtn').onclick = () => ipc.invoke('recovery:open').catch(e => console.error('Recovery unavailable', e));
 
 let APPNAME = 'CC Desk'; require('electron').ipcRenderer.invoke('name').then(n => { APPNAME = n; document.title = n; if (!active) $('title').textContent = n; });
 let deskPrefs = { notify: true, fontSize: 13 };
@@ -298,6 +299,13 @@ function lightDesks() { document.querySelectorAll('#desks [data-desk]').forEach(
 // Auto-handoff (2026-11-24): when a chat open here has a finished handoff, open its continuation as a new tab with the handoff as the
 // first message, in the old chat's pane; close the old tab only once the new one has really started. Only idle chats; once per handoff; the handoff is marked used first so the SessionStart hook doesn't load it twice.
 const handedOff = new Set(), handoffWait = []; let handoffBusy = false, handoffLast = 0;
+// Accepted prompt upgrade (2026-12-22): router.py's Stop hook lists it here; it opens like a handoff. Marked used before the tab opens.
+const UPGRADES = HOME + '/.claude/state/upgrade-open.json';
+const readUpgrades = () => { try { return JSON.parse(require('fs').readFileSync(UPGRADES, 'utf8')); } catch { return {}; } };
+const upgradeState = () => Object.entries(readUpgrades()).filter(([, v]) => !v.used && Date.now() / 1000 - v.ts < 43200 && require('fs').existsSync(v.file))
+  .map(([sid, v]) => ({ sid, file: v.file, cwd: v.cwd, upgrade: true }));
+function upgradeUsed(sid) { try { const fs = require('fs'), d = readUpgrades(); if (!d[sid] || d[sid].used) return false;
+  d[sid].used = true; fs.writeFileSync(UPGRADES + '.app', JSON.stringify(d)); fs.renameSync(UPGRADES + '.app', UPGRADES); return true; } catch { return false; } }
 async function autoHandoff() {
   if (handoffBusy || Date.now() - handoffLast < 5000) return; handoffBusy = true; handoffLast = Date.now();
   try {
@@ -306,15 +314,15 @@ async function autoHandoff() {
       if (n && tabs[w.k] && (st === 'busy' || st === 'waiting' || !sessions.some(s => s.id === n.sessionId && !s.empty))) continue;
       handoffWait.splice(handoffWait.indexOf(w), 1); if (n) closeTab(w.k);
     }
-    for (const x of await ipc.invoke('handoffState')) {
-      if (handedOff.has(x.sid)) continue;
+    for (const x of [...await ipc.invoke('handoffState'), ...upgradeState()]) {
+      const id = (x.upgrade ? 'up:' : '') + x.sid; if (handedOff.has(id)) continue;
       const k = Object.keys(tabs).find(q => tabs[q].sessionId === x.sid); if (!k) continue; // only chats open in this app
       const st = statusOf(x.sid, k); if (st === 'busy' || st === 'waiting') continue;        // never cut a chat mid-turn
-      handedOff.add(x.sid);
-      if (!await ipc.invoke('handoffUsed', x.file)) continue;
-      const old = tabs[k], name = ((old.title && old.title !== 'New session' ? old.title : 'chat').replace(/[\[\]\n]/g, ' ').slice(0, 60)) + ' (cont.)';
-      const nk = openTab(null, x.cwd || old.cwd, name,
-        `[chat: ${name}]\nRead ${x.file} and continue from its latest section, as if there was no break; do not re-ask what it covers.` +
+      handedOff.add(id);
+      if (!(x.upgrade ? upgradeUsed(x.sid) : await ipc.invoke('handoffUsed', x.file))) continue;
+      const old = tabs[k], name = ((old.title && old.title !== 'New session' ? old.title : 'chat').replace(/[\[\]\n]/g, ' ').slice(0, 60)) + (x.upgrade ? ' (upgraded)' : ' (cont.)');
+      const nk = openTab(null, x.cwd || old.cwd, name, x.upgrade ? `[chat: ${name}]\n[enhanced]\nRead ${x.file}: it is my upgraded prompt, do it as my message.` :
+        `[chat: ${name}]\nRead ${x.file}: ROOT and Carried forward first; the job is done only when the ROOT purpose is met and nothing is left open. Continue as if there was no break; do not re-ask what it covers.` +
         (x.agents ? ` Agents were stopped for the handoff: read ${x.agents} and relaunch only what is unfinished, never redo finished work.` : ''), true);
       const d = deskOf(k), leaf = leaves(d < 0 ? tree : saved[d].tree).find(l => l.k === k); // same pane, same desk
       if (leaf) leaf.k = nk;
@@ -424,7 +432,7 @@ function openTab(sessionId, cwd, title, prompt, quiet) {
 // A tab starts as "New session" and takes its real title once the session has one.
 function syncTabTitles() {
   let changed = false;
-  for (const t of Object.values(tabs)) { const s = sessions.find(x => x.id === t.sessionId); if (s && !s.empty && s.title !== t.title) { t.title = s.title; changed = true; } }
+  for (const t of Object.values(tabs)) { const s = sessions.find(x => x.id === t.sessionId); if (s && s.title !== '(empty session)' && s.title !== t.title) { t.title = s.title; changed = true; } }
   if (!changed) return;
   if (active && tabs[active]) $('title').textContent = tabs[active].title;
   document.querySelectorAll('.paneHead[data-key]').forEach(h => { const t = tabs[h.dataset.key]; if (t) h.firstChild.textContent = t.title; });

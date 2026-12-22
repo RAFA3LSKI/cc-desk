@@ -66,6 +66,7 @@ ipcMain.handle('account', () => { try { const a = JSON.parse(require('fs').readF
   return { email: a.emailAddress || '', plan: a.planDisplayName || '' }; } catch { return {}; } });
 ipcMain.on('url', (e, u) => /^https:\/\//.test(u) && shell.openExternal(u));
 ipcMain.handle('settings', () => ST.get());
+ipcMain.handle('recovery:open', () => require('./cc-desk-recovery').showRecovery(require('electron'), win));
 ipcMain.handle('name', () => NAME);
 
 // Updates: if this folder is a git clone, check the remote every 6h; the renderer shows an "Update available" line.
