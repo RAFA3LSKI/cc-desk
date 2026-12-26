@@ -5,3 +5,4 @@ icon.icns
 .DS_Store
 .superpowers/
 _misc/
+__pycache__/

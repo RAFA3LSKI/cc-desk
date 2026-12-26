@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
+<style>html, body { margin:0; height:100%; background:#1b1c20; } #t { position:absolute; inset:6px 8px; } .copied { position:fixed; right:14px; top:6px; z-index:5; font:11px -apple-system, sans-serif; color:#fff; background:#34353b; padding:2px 8px; border-radius:4px; pointer-events:none; }</style>
+<div id="t"></div>
+<script src="termkeys.js"></script>
+<script>
+// Second window (⇧⌘N): one chat's terminal and nothing else. No sidebar, timers, settings or saved layout: the main window keeps doing all of that.
+const { ipcRenderer: ipc } = require('electron');
+const { Terminal } = require('@xterm/xterm');
+const { FitAddon } = require('@xterm/addon-fit');
+const q = new URLSearchParams(location.search), key = q.get('k');
+document.title = q.get('title') || 'Chat';
+const term = new Terminal({ fontFamily:'Menlo, monospace', fontSize:+q.get('font') || 13, cursorBlink:true, allowProposedApi:true, macOptionIsMeta:true,
+  linkHandler:{ activate:(e, uri) => ipc.send('url', uri) }, theme:{ background:'#1b1c20', foreground:'#dcdee3', cursor:'#e8a35c', selectionBackground:'#4a3a28' } });
+const fit = new FitAddon(); term.loadAddon(fit); term.open(document.getElementById('t')); fit.fit();
+term.write('\x1b[?2004h'); // Claude switched bracketed paste on before this terminal existed; without it each pasted line is sent as a message
+term.onData(d => ipc.send('write', key, d));
+// ponytail: no menu state in this window, so a numbered choice on screen counts as a question (a click there must not overwrite the clipboard)
+const asking = () => { const b = term.buffer.active; for (let i = b.baseY; i < b.length; i++) if (/❯\s*\d+\./.test(b.getLine(i).translateToString(true))) return true; return false; };
+promptSelectKeys(term, key); blueCopy(term, document.body, asking);
+ipc.on('data', (e, k, d) => k === key && term.write(d));
+term.onResize(({ cols, rows }) => ipc.send('resize', key, cols, rows));
+window.addEventListener('resize', () => fit.fit());
+ipc.send('popReady', term.cols, term.rows); // main.js now asks Claude to redraw at this size
+term.focus();
+</script>

@@ -1,4 +1,4 @@
-// Background-job parsing check (Raf 2026-11-09 "still running" line). Run: node test-bg.js
+// Background-job parsing check (2026-11-09 "still running" line). Run: node test-bg.js
 const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'deskbg-')); process.env.HOME = home;
 const dir = path.join(home, '.claude/projects/-x'); fs.mkdirSync(dir, { recursive: true });

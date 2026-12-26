@@ -14,6 +14,7 @@ if (!process.versions.electron) {
     if (!s.length || r.error) { console.log(`FAIL ${name}: no result ${r.error || ''} ${(r.stderr || '').slice(-300)}`); fails++; }
   };
   const helperProcs = () => cp.spawnSync('pgrep', ['-f', path.join(__dirname, 'ptyd.js')], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).filter(p => { try { return cp.spawnSync('ps', ['eww', '-o', 'command=', '-p', p], { encoding: 'utf8' }).stdout.includes(H); } catch { return false; } });
+  const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); // the launcher is synchronous
   phase('open'); const pid = JSON.parse(fs.readFileSync(F, 'utf8')).pid;
   const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
   check(alive(pid), 'session process survives a real app quit'); check(helperProcs().length === 1, 'exactly one helper running after quit');
@@ -24,6 +25,7 @@ if (!process.versions.electron) {
   phase('close-tab', { WANT_PID: String(pid) });
   phase('stop');  const stopped = JSON.parse(fs.readFileSync(F, 'utf8')).pid; check(!alive(stopped), 'Stop them ends the session');
   phase('idle', { DESK_IDLE_MS: '1500', DESK_IDLE_TICK: '300', DESK_PTYD_SOCK: path.join(H, 'i.sock') });
+  pause(11000); check(!fs.existsSync(path.join(H, 'i.sock')), 'a helper with no sessions and no app exits');
   phase('phone', { DESK_NTFY_URL: 'http://127.0.0.1:47917', DESK_PHONE_AFTER: '800', DESK_PHONE_TICK: '150', DESK_PTYD_SOCK: path.join(H, 'p.sock') });
   phase('killed-helper');
   for (const p of helperProcs()) try { process.kill(+p); } catch {}
@@ -41,10 +43,10 @@ app.whenReady().then(async () => {
   if (P === 'away') { // like something happening while the app is closed: no window at all
     const c = require('./ptyd').client(() => {}); const items = await c.list(); c.write(items[0].key, 'while-away\n'); await sleep(400); ok(items.length === 1, 'helper still holds the session with no app open'); app.exit(0); return; }
   if (P === 'idle') {
-    const { client } = require('./ptyd'), msgs = [], c = client(m => msgs.push(m)), open = k => c.open({ key: k, shell: process.env.SHELL, args: [], cols: 80, rows: 24, cwd: os.homedir(), env: process.env, meta: {} });
+    const { client } = require('./ptyd'), c = client(() => {}), open = k => c.open({ key: k, shell: process.env.SHELL, args: [], cols: 80, rows: 24, cwd: os.homedir(), env: process.env, meta: {} });
     const a = await open('busy'), b = await open('idle'); fs.writeFileSync(path.join(os.homedir(), '.claude/sessions', a + '.json'), JSON.stringify({ status: 'busy' })); await sleep(3000);
-    ok(alive(a), 'a busy session is never stopped for being idle'); ok(!alive(b), 'an idle session stops after the time limit');
-    fs.unlinkSync(path.join(os.homedir(), '.claude/sessions', a + '.json')); await sleep(2000); ok(!alive(a), 'the same session stops once it is no longer busy'); app.exit(0); return; }
+    ok(alive(a), 'a busy session is left running'); ok(alive(b), 'an idle session survives: only the user closes chats');
+    c.kill('busy'); c.kill('idle'); await sleep(500); ok((await c.list()).length === 0, 'closing them empties the helper'); app.exit(0); return; }
   if (P === 'phone') { // app closed: only the helper is running. Only "waiting" past the limit may ever alert.
     const posts = []; require('http').createServer((q, r) => { let b = ''; q.on('data', d => b += d); q.on('end', () => { posts.push({ url: q.url, title: q.headers.title, b }); r.end('ok'); }); }).listen(47917);
     const statusF = pid => path.join(os.homedir(), '.claude/sessions', pid + '.json'), st = (pid, s) => fs.writeFileSync(statusF(pid), JSON.stringify({ status: s }));

@@ -7,19 +7,36 @@ const LANGS = { auto: null, en: 'english', el: 'greek' };
 const cfg = () => { try { return JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude-desk.json'), 'utf8')).dictation || {}; } catch { return {}; } };
 
 // Spoken-text cleanup, instant and free (no model call): drops um/uh/εεε, collapses stutters ("the the", "και και"), then applies the dictionary.
+// Real doubles and numbers are never collapsed. Saying "new line" or "new paragraph" between pauses breaks the line.
 // Dictionary = ~/.claude-desk.json "dictation": {"replace": {"heard": "wanted"}}; the built-ins are always on. ponytail: regex, not an LLM pass; add a rewrite pass only if this proves too crude.
 // Unicode-aware on purpose: JS \b and \w only know ASCII, so Greek words need \p{L} lookarounds.
-const BUILTIN = { 'cloud code': 'Claude Code', 'clawed code': 'Claude Code', 'claude, code': 'Claude Code', 'cc desk': 'CC Desk', 'obsidian': 'Obsidian', 'κλοντ κοντ': 'Claude Code', 'κλοντ': 'Claude' };
+const BUILTIN = { 'git hub': 'GitHub', 'son it to': 'Sonnet to', 'cloud code': 'Claude Code', 'clawed code': 'Claude Code', 'claude, code': 'Claude Code', 'cc desk': 'CC Desk', 'obsidian': 'Obsidian', 'κλοντ κοντ': 'Claude Code', 'κλοντ': 'Claude' };
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const W = '(?<![\\p{L}\\p{N}])', E = '(?![\\p{L}\\p{N}])';
-const FILLER = new RegExp(W + '(?:u+m+|u+h+|e+r+m+|h+m+|ε{2,}|εμ+|α{3,}|μ{2,}|χμ+)' + E + '[,.]?\\s*', 'giu');
+// A filler with the comma before it and the punctuation after it, so removing it leaves no stray mark. The hyphen guard keeps "uh-huh" whole.
+const FILLER = /(,?)[ \t]*(?<![\p{L}\p{N}-])(?:u+m+|u+h+|e+r+m+|h+m+|ε{2,}|εμ+|α{3,}|μ{2,}|χμ+)(?![\p{L}\p{N}-])(?:[ \t]*([,.!?…;]))?[ \t]*/giu;
 const STUTTER = new RegExp(W + '([\\p{L}\\p{N}]+)(?:\\s+\\1' + E + ')+', 'giu');
+const DOUBLES = new Set(['had', 'that', 'no', 'very', 'really', 'bye', 'σιγά', 'πολύ', 'λίγο', 'ναι', 'όχι']); // said twice or three times on purpose
+// Whisper invents these from noise. Only when they are the whole result. ponytail: "Thank you." stays because people do say it.
+const INVENTED = /^(?:(?:you|thanks for watching|thank you for watching|(?:υπότιτλοι|υποτιτλισμός) authorwave)[.!]*|(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪\s.,…!?-])+)$/iu;
+const BREAK = 'new line|new paragraph|νέα γραμμή|νέα παράγραφος';
+const COMMAND = new RegExp('(^|[.,!?;:…])\\s*((?:(?:' + BREAK + ')(?:[.,!?;:…]+\\s*|$))+)', 'giu'); // only when set off by punctuation, so "add a new line to the file" stays
+const asTyped = /^(?:\S*(?:\p{Ll}\p{Lu}|[/~_]|\.\p{L})|(?:npm|npx|git|sudo|brew|pip|cd)(?!\S))/u; // iPhone, paths, file names, commands: no capital
+const cap = l => asTyped.test(l) ? l : l.charAt(0).toUpperCase() + l.slice(1);
 function clean(text) {
   const user = cfg().replace || {};
-  let t = text.replace(FILLER, '').replace(STUTTER, '$1').replace(/\s{2,}/g, ' ').trim();
-  for (const [from, to] of Object.entries({ ...BUILTIN, ...user })) t = t.replace(new RegExp(W + esc(from) + E, 'giu'), to);
+  let t = text.replace(FILLER, (m, comma, end, at, all) => {
+    const before = all.slice(0, at).trimEnd(), starts = /[.!?…]$/.test(before);
+    if (end && '.!?…'.includes(end) && before && !starts) return end + ' \x01';
+    if (end) return starts ? ' \x01' : ' ';
+    return (comma ? ', ' : ' ') + (starts ? '\x01' : '');
+  }).replace(/\x01(\s*)(\p{Ll}[^\s\x01]*)/gu, (m, gap, w) => gap + cap(w)).replace(/\x01/g, '');
+  t = t.replace(STUTTER, (m, word) => /^\p{N}+$/u.test(word) || (DOUBLES.has(word.toLowerCase()) && m.split(/\s+/).length < 4) ? m : word).replace(/\s{2,}/g, ' ').trim();
+  for (const [from, to] of Object.entries({ ...BUILTIN, ...user })) if (from) t = t.replace(new RegExp('(?<![\\p{L}\\p{N}/~_.-])' + esc(from) + '(?![\\p{L}\\p{N}/_' + (/\s/.test(from) ? '' : '-') + ']|\\.[\\p{L}\\p{N}])', 'giu'), () => to);
   t = t.replace(/(.{8,}?)(?:\s*\1){3,}/giu, '$1'); // Whisper sometimes loops one phrase until its token limit; nobody dictates the same phrase 4+ times in a row
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  if (INVENTED.test(t)) return '';
+  t = t.replace(COMMAND, (m, before, run) => (before === ',' || before === ':' ? '' : before) + run.match(new RegExp(BREAK, 'giu')).map(c => /paragraph|παράγραφος/i.test(c) ? '\n\n' : '\n').join(''));
+  return t.split('\n').map(cap).join('\n');
 }
 exports.clean = clean;
 
@@ -43,11 +60,17 @@ function wav(a) { // 16 kHz mono 16-bit WAV for the cloud API
 async function groq(a, lang, key) {
   const f = new FormData(); f.append('file', new Blob([wav(a)], { type: 'audio/wav' }), 'a.wav'); f.append('model', 'whisper-large-v3-turbo'); f.append('temperature', '0'); f.append('response_format', 'json');
   if (lang) f.append('language', lang === 'greek' ? 'el' : 'en');
-  f.append('prompt', Object.values({ ...BUILTIN, ...(cfg().replace || {}) }).join(', ')); // vocabulary hint: biases spelling of your names/terms
+  f.append('prompt', [...new Set(Object.values({ ...BUILTIN, ...(cfg().replace || {}) }))].join(', ')); // vocabulary hint: biases spelling of your names/terms
   const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: f, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error('Groq ' + r.status);
   return (await r.json()).text;
 }
+
+// What the mic button shows when the model will not load ("Dictation failed: ...").
+const friendly = e => new Error(/ENOSPC/.test(e.message) ? 'the disk is full, so the speech model could not be saved. Free some space and try again.'
+  : /fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|network|Could not locate file/i.test(e.message) ? 'could not download the speech model. It needs internet the first time only; check the connection and try again.'
+  : 'the speech model did not load (' + e.message + '). Try again.');
+exports.friendly = friendly;
 
 let asr = null, TF = null, onProgress = () => {};
 async function load() {
@@ -69,10 +92,10 @@ exports.transcribe = async (audio, progress, lang = 'auto') => {
   let text;
   if (c.engine === 'groq' && key) try { text = await groq(a, language, key); } catch (e) { console.error('dictation: Groq failed, using local:', e.message); }
   if (text === undefined) {
-    if (!asr) asr = load().catch(e => { asr = null; throw e; });
+    if (!asr) asr = load().catch(e => { asr = null; throw friendly(e); });
     const lng = language || await detect(a); // auto: pick Greek or English per recording
     // chunk_length_s/stride: without them anything past 30 s is silently cut off
     text = (await (await asr)(a, { task: 'transcribe', language: lng, chunk_length_s: 30, stride_length_s: 5 })).text;
   }
-  return clean(text.trim().replace(/^\[.*?\]$/, '')); // pure noise comes back as "[BLANK_AUDIO]"
+  return clean(text.trim()); // pure noise comes back as "[BLANK_AUDIO]" or "You"; clean() drops those
 };

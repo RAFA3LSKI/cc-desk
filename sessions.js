@@ -24,9 +24,9 @@ const cache = new Map();
 function meta(f) {
   const st = fs.statSync(f), hit = cache.get(f);
   if (hit && hit.mtime === st.mtimeMs) return hit;
-  let head = chunk(f, 0, Math.min(st.size, CHUNK));
-  if (st.size > CHUNK && !head.includes('\n')) head = chunk(f, 0, Math.min(st.size, 8 * 1024 * 1024)); // huge first prompt: read to the first newline
-  const rows = [...parse(head), ...(st.size > CHUNK ? parse(chunk(f, st.size - CHUNK, CHUNK)) : [])];
+  let head = parse(chunk(f, 0, Math.min(st.size, CHUNK)));
+  if (st.size > CHUNK && !head.some(l => l.type === 'user' && isReal(textOf(l)))) head = parse(chunk(f, 0, Math.min(st.size, 8 * 1024 * 1024))); // first prompt deeper in, or huge
+  const rows = [...head, ...(st.size > CHUNK ? parse(chunk(f, st.size - CHUNK, CHUNK)) : [])];
   if (st.size > CHUNK && st.size <= 256 * 1024 * 1024) {
     const b = fs.readFileSync(f), keys = ['"type":"custom-title"', '"type": "custom-title"'], last = (from) => Math.max(...keys.map((k) => (from === undefined ? b.lastIndexOf(k) : b.lastIndexOf(k, from))));
     for (let i = last(); i >= 0; i = last(i - 1)) { // both spellings: hook-written lines used to have spaces
@@ -129,6 +129,7 @@ function fileFor(id) {
 }
 // One session's title (same rule as the list), or null while it has none yet. Used by ptyd's phone alert.
 function title(id) { try { const f = fileFor(id), m = f && meta(f); return m && !m.empty ? m.title : null; } catch { return null; } }
+const dataUrl = x => x && x.type === 'image' && x.source && x.source.type === 'base64' && /^image\/(png|jpe?g|gif|webp)$/.test(x.source.media_type) ? `data:${x.source.media_type};base64,${x.source.data}` : '';
 function images(id, from = 0) {
   const f = fileFor(id); if (!f) return { next: 0, imgs: [] };
   const size = fs.statSync(f).size; if (size < from) from = 0; // file replaced: start over
@@ -138,15 +139,23 @@ function images(id, from = 0) {
   for (const line of b.slice(0, end).split('\n')) {
     if (!line.includes('"image"') && !line.includes('"tool_use"')) continue;
     let l; try { l = JSON.parse(line); } catch { continue; }
-    const c = l.message && l.message.content; if (!Array.isArray(c) || l.isMeta) continue;
+    const q = l.attachment, queued = !l.isSidechain && q && q.type === 'queued_command' && q.commandMode === 'prompt'; // sent while Claude was busy
+    const c = queued ? q.prompt : l.message && l.message.content; if (!Array.isArray(c) || l.isMeta) continue;
     if (l.type === 'assistant') { for (const x of c) if (x && x.type === 'tool_use' && x.input) { const fp = x.input.file_path || x.input.path; if (typeof fp === 'string') toolFile.set(x.id, path.basename(fp)); } continue; }
-    if (l.type !== 'user') continue;
+    if (l.type !== 'user' && !queued) continue;
     // Pasted: "[Image #N]" in the message text, in the same order as the images. Opened: the file name Claude Code prints on the Read line.
     const tags = c.map(x => (x && x.type === 'text' && x.text) || '').join(' ').match(/\[Image #\d+\]/g) || []; let n = 0;
     for (const x of c) { if (x && x.type === 'tool_result') { const ims = Array.isArray(x.content) ? x.content : []; for (const y of ims) push(y, toolFile.get(x.tool_use_id) || null, true); }
       else if (x && x.type === 'image') push(x, tags[n++] || null, false); }
   }
-  return { next: from + Buffer.byteLength(b.slice(0, end)), imgs };
+  let model; // the last main-chain reply among the new lines: the model the session is really on
+  for (const line of b.slice(0, end).split('\n').reverse()) {
+    if (!line.includes('"type":"assistant"')) continue;
+    let l; try { l = JSON.parse(line); } catch { continue; }
+    const m = l.type === 'assistant' && !l.isSidechain && l.message && l.message.model;
+    if (m && m !== '<synthetic>') { model = { id: m, at: Date.parse(l.timestamp) }; break; }
+  }
+  return { next: from + Buffer.byteLength(b.slice(0, end)), imgs, model };
 }
 
 // The conversation as chat items, read from byte `from` on (same incremental rule as images). Main thread only (no subagents).
@@ -181,8 +190,12 @@ function chat(id, from = 0) {
     if (line.includes('<task-notification>')) for (const m of line.matchAll(/<task-notification>(?:\\n|\s)*<task-id>[^<]*<\/task-id>(?:\\n|\s)*<tool-use-id>([^<]+)<\/tool-use-id>/g)) items.push({ k: 'bgdone', id: m[1] });
     if (!line.startsWith('{"') || !(line.includes('"type":"user"') || line.includes('"type":"assistant"') || line.includes('"queued_command"'))) continue;
     let l; try { l = JSON.parse(line); } catch { continue; }
-    // A message Raf sent while Claude was mid-turn is saved as this attachment, never as a user line (Claude Code 2026-11).
-    const q = l.type === 'attachment' && l.attachment; if (q) { if (!l.isSidechain && q.type === 'queued_command' && q.commandMode === 'prompt' && typeof q.prompt === 'string' && !q.prompt.trim().startsWith('<')) items.push({ k: 'user', text: q.prompt, imgs: [] }); continue; }
+    // A message sent while Claude was mid-turn is saved as this attachment, never as a user line (Claude Code 2026-11).
+    // With a picture, the prompt is a list of text and image blocks instead of a string.
+    const q = l.type === 'attachment' && l.attachment; if (q) { if (!l.isSidechain && q.type === 'queued_command' && q.commandMode === 'prompt') {
+      const p = typeof q.prompt === 'string' ? [{ type: 'text', text: q.prompt }] : Array.isArray(q.prompt) ? q.prompt : [];
+      const text = p.map(x => (x && x.type === 'text' && x.text) || '').filter(Boolean).join('\n'), imgs = p.map(dataUrl).filter(Boolean);
+      if ((text.trim() || imgs.length) && !text.trim().startsWith('<')) items.push({ k: 'user', text, imgs }); } continue; }
     if (l.isSidechain || l.isMeta || !l.message || (l.type !== 'user' && l.type !== 'assistant')) continue;
     const c = l.message.content;
     if (l.type === 'user') {
@@ -198,7 +211,7 @@ function chat(id, from = 0) {
         if (x.type === 'tool_result') { items.push({ k: 'done', id: x.tool_use_id, err: !!x.is_error });
           const rc = typeof x.content === 'string' ? x.content : JSON.stringify(x.content || ''); if (/^(\[\{"type":"text","text":")?\s*(Async agent launched|Command running in background)|(^|\n)Command did not complete within (its )?\d+s timeout and was moved to the background/.test(rc)) items.push({ k: 'bg', id: x.tool_use_id }); } // a command that timed out into the background, or a background agent
         else if (x.type === 'text' && !/^\s*<(system-reminder|local-command|command-|task-notification)/.test(x.text || '') && !/^\[Request interrupted/.test(x.text || '')) text += (text ? '\n' : '') + x.text;
-        else if (x.type === 'image' && x.source && x.source.type === 'base64' && /^image\/(png|jpe?g|gif|webp)$/.test(x.source.media_type)) imgs.push(`data:${x.source.media_type};base64,${x.source.data}`);
+        else if (dataUrl(x)) imgs.push(dataUrl(x));
       }
       if (text.trim() || imgs.length) items.push({ k: 'user', text, imgs });
       continue;

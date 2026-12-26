@@ -6,9 +6,25 @@ const ST = require('./settings');
 let win; const live = new Set(); // keys of the sessions the background helper is holding
 const toWin = (...a) => { if (win && !win.isDestroyed()) win.webContents.send(...a); };
 const D = ptyd.client(m => {
-  if (m.t === 'data') toWin('data', m.key, m.d);
-  if (m.t === 'exit') { live.delete(m.key); sizes.delete(m.key); toWin('exit', m.key); }
-}, () => { for (const k of live) toWin('exit', k); live.clear(); }); // helper gone: tell the tabs instead of leaving them frozen
+  if (m.t === 'data') { if (m.key === popKey && pop && !pop.isDestroyed()) pop.webContents.send('data', m.key, m.d); toWin('data', m.key, m.d); }
+  if (m.t === 'exit') { if (m.key === popKey) unpop(); live.delete(m.key); sizes.delete(m.key); toWin('exit', m.key); }
+}, () => { unpop(); for (const k of live) toWin('exit', k); live.clear(); }); // helper gone: tell the tabs instead of leaving them frozen
+// Second window (⇧⌘N): one chat on another screen (pop.html). Its tab stays in the main window, covered, and follows this size.
+let pop = null, popKey = null;
+const unpop = () => pop && !pop.isDestroyed() && pop.destroy();
+ipcMain.on('pop', (e, key, title, font) => {
+  if (!live.has(key)) return;
+  unpop(); // one at a time
+  const w = pop = new BrowserWindow({ width: 900, height: 700, title, show: win.isVisible(), backgroundColor: '#1b1c20', webPreferences: { nodeIntegration: true, contextIsolation: false } });
+  popKey = key;
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', ev => ev.preventDefault()); // Node access: our page only
+  w.on('closed', () => { if (pop !== w) return; pop = popKey = null; toWin('unpopped', key); });
+  w.loadFile('pop.html', { query: { k: key, title: String(title), font: String(font) } });
+  toWin('popped', key);
+});
+ipcMain.on('unpop', unpop);
+ipcMain.on('popReady', (e, c, r) => { const k = popKey; if (!k || e.sender !== pop.webContents) return;
+  sizes.set(k, [c, r]); toWin('popSize', k, c, r); D.resize(k, Math.max(c - 1, 2), r); setTimeout(() => live.has(k) && D.resize(k, c, r), 80); }); // two sizes so Claude repaints the screen
 // Window name = the .app bundle's name ("CC Desk" by default), so a renamed copy shows its own name.
 const NAME = (app.getPath('exe').match(/([^/]+)\.app\//) || [, 'CC Desk'])[1].replace(/^Electron$/, 'CC Desk');
 // DESK_SMOKE=1: hidden run that loads the UI, reports errors + sidebar count, then quits.
@@ -18,7 +34,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
 (app.isReady() ? Promise.resolve() : app.whenReady()).then(() => {
   win = new BrowserWindow({
-    ...screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, title: NAME, // opens filling the screen (minus menu bar/Dock), Raf 2026-11-07 backgroundColor: '#1f1e1d',
+    ...screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, title: NAME, // opens filling the screen (minus menu bar/Dock), 2026-11-07 backgroundColor: '#1f1e1d',
     // ponytail: nodeIntegration on, fine because the window only ever loads our local index.html.
     webPreferences: { nodeIntegration: true, contextIsolation: false },
   });
@@ -35,6 +51,7 @@ app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
   // Links (incl. OSC 8 links in terminal output) open in the real browser, https only; navigation is blocked.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', e => e.preventDefault());
+  win.on('closed', unpop); win.webContents.on('did-start-loading', unpop); // a reload forgets which pane was covered
   win.loadFile('index.html');
 });
 app.on('window-all-closed', () => app.quit());
@@ -73,8 +90,10 @@ const { execFile } = require('child_process');
 const git = (args, cb) => execFile('git', ['-C', __dirname, ...args], { timeout: 30000 }, cb);
 function checkUpdate() {
   if (SMOKE || !require('fs').existsSync(require('path').join(__dirname, '.git'))) return;
-  git(['fetch', '-q'], err => !err && git(['rev-list', '--count', 'HEAD..@{u}'], (e, out) =>
-    !e && +out > 0 && win && !win.isDestroyed() && win.webContents.send('update', +out)));
+  const has = f => require('fs').existsSync(require('path').join(__dirname, f));
+  git(['fetch', '-q'], err => !err && git(['cat-file', '-e', '@{u}:PUBLIC'], notPublic => (notPublic || has('PUBLIC')) && // a private copy is never offered the public edition (install.sh refuses it too)
+    git(['rev-list', '--count', 'HEAD..@{u}'], (e, out) =>
+      !e && (+out > 0 || has('.git/cc-desk-pending')) && win && !win.isDestroyed() && win.webContents.send('update', +out || 1))));
 }
 setTimeout(checkUpdate, 10000); setInterval(checkUpdate, 6 * 3600 * 1000);
 ipcMain.handle('doUpdate', async () => {
@@ -83,8 +102,8 @@ ipcMain.handle('doUpdate', async () => {
       message: 'Install the update now?', detail: `The app restarts. Your ${n} open session${n > 1 ? 's' : ''} keep${n > 1 ? '' : 's'} running and reconnect${n > 1 ? '' : 's'} afterwards.` }) !== 0) return 'later';
   const bundle = (app.getPath('exe').match(/^(.*?\.app)\//) || [])[1];
   return new Promise(res => execFile(process.env.SHELL || '/bin/zsh', ['-ilc', './install.sh --update'],
-    { cwd: __dirname, timeout: 600000, env: { ...process.env, ...(bundle ? { CC_DESK_APP: bundle } : {}) } }, (err, out, errOut) => {
-      if (err) return res('failed: ' + String(errOut || out || err.message).trim().split('\n').filter(Boolean).pop());
+    { cwd: __dirname, timeout: 600000, maxBuffer: 64 << 20, env: { ...process.env, ...(bundle ? { CC_DESK_APP: bundle } : {}) } }, (err, out, errOut) => {
+      if (err) return res('failed: ' + ((String(out) + '\n' + String(errOut)).trim().split('\n').filter(Boolean).slice(-3).join(' | ') || err.message));
       quitOK = true; app.relaunch(); app.exit(0);
     }));
 });
@@ -108,13 +127,10 @@ ipcMain.on('focus', () => { win.show(); win.focus(); });
 // (CHILD_SESSION, SESSION_ID...) must not reach tabs, or claude saves no transcript and the chat view stays empty (2026-11-09).
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)));
 const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
-ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title, prompt) => {
+ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title) => {
   if (resumeId && !/^[0-9a-f-]{36}$/.test(resumeId)) throw new Error('bad session id');
-  // --remote-control: every tab can be picked up from the Claude phone app (Raf 2026-11-06).
-  // 2026-11-24 auto-handoff: a fresh tab may start with one first message ([chat: name] line + 'Read <handoff>...'), shell-quoted.
-  const first = !resumeId && typeof prompt === 'string' && prompt.length < 2000 && /^\[chat: [^\n\]]{1,80}\]\n/.test(prompt) ? ' ' + shq(prompt) : '';
-  // The message goes BEFORE --remote-control: that flag takes an optional name, so a message after it became the name and was never sent (2026-12-08).
-  const cmd = noTok() + 'exec command claude' + first + ' --remote-control' + (resumeId ? ' --resume ' + resumeId : '');
+  // --remote-control: every tab can be picked up from the Claude phone app (2026-11-06).
+  const cmd = noTok() + 'exec command claude --remote-control' + (resumeId ? ' --resume ' + resumeId : '');
   const missing = !require('fs').existsSync(cwd) && cwd; if (missing) cwd = S.HOME;
   const pid = await D.open({ key, shell: process.env.SHELL || '/bin/zsh', args: ['-ilc', cmd], cols, rows, cwd,
     env: { ...cleanEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor' }, meta: { cwd, resumeId, title } });
@@ -126,8 +142,8 @@ ipcMain.handle('open', async (e, key, cwd, resumeId, cols, rows, title, prompt) 
 });
 // What the helper kept running while the app was closed. Never starts the helper; the smoke test must not touch real sessions.
 ipcMain.handle('running', async () => { if (SMOKE) return []; const items = await D.list(); items.forEach(x => live.add(x.key)); return items; });
-// "Was open" marker (Raf 2026-11-19): after a Mac restart the helper and its sessions are gone, so the sidebar badges the chats
-// that were open before, and Raf doesn't reopen an old look-alike. ~/.claude-desk-open.json = { ts, open: { sessionId: lastSeenMs } },
+// "Was open" marker (2026-11-19): after a Mac restart the helper and its sessions are gone, so the sidebar badges the chats
+// that were open before, and you don't reopen an old look-alike. ~/.claude-desk-open.json = { ts, open: { sessionId: lastSeenMs } },
 // written every 60 s, at Mac shutdown and at quit. Pty exits during shutdown would empty the list first, so an id stays for 3 min after it was last seen.
 const OPENF = require('path').join(S.HOME, '.claude-desk-open.json'), GRACE = 180000;
 const readOpen = () => { try { return JSON.parse(require('fs').readFileSync(OPENF, 'utf8')); } catch { return { ts: 0, open: {} }; } };
@@ -152,11 +168,8 @@ app.on('will-quit', () => { if (!SMOKE && Object.keys(snapOpen).length) writeOpe
 ipcMain.on('attach', (e, k, c, r) => D.attach(k, c, r));
 ipcMain.on('write', (e, k, d) => live.has(k) && D.write(k, d));
 const sizes = new Map(); // last size each tab asked for, kept even while its pty is starting
-ipcMain.on('resize', (e, k, c, r) => { sizes.set(k, [c, r]); live.has(k) && D.resize(k, c, r); });
-ipcMain.on('kill', (e, k) => live.has(k) && D.kill(k));
-// Auto-handoff (2026-11-24): handoffs that are fully written (file > 200 bytes), not freezing agents, not used, under 12 h old.
-const HG = require('path').join(S.HOME, '.claude/state/handoff-guard.json');
-ipcMain.handle('handoffState', () => { try { const fs = require('fs'), st = JSON.parse(fs.readFileSync(HG, 'utf8'));
-  return Object.entries(st).filter(([, v]) => v && !v.used && v.phase !== 'freezing' && v.file && fs.existsSync(v.file) && fs.statSync(v.file).size > 200 && Date.now() / 1000 - v.ts < 43200)
-    .map(([sid, v]) => ({ sid, cwd: v.cwd, file: v.file, agents: v.agents_file && fs.existsSync(v.agents_file) ? v.agents_file : '' })); } catch { return []; } });
-ipcMain.handle('handoffUsed', (e, file) => new Promise(r => execFile('python3', ['-I', require('path').join(S.HOME, '.claude/hooks/mods/handoff_guard.py'), 'use', String(file)], { timeout: 10000 }, err => r(!err))));
+ipcMain.on('resize', (e, k, c, r) => {
+  if (k === popKey) { if (!pop || e.sender !== pop.webContents) return; toWin('popSize', k, c, r); } // the second window owns this chat's size
+  sizes.set(k, [c, r]); live.has(k) && D.resize(k, c, r);
+});
+ipcMain.on('kill', (e, k) => { if (k === popKey) unpop(); live.has(k) && D.kill(k); });

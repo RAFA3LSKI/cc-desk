@@ -24,7 +24,7 @@ const lines = (sock, onMsg) => {
 
 function server() {
   const pty = require('node-pty');
-  const IDLE_MS = +process.env.DESK_IDLE_MS || 24 * 3600 * 1000, TICK = +process.env.DESK_IDLE_TICK || 60000, KEEP = 4 * 1024 * 1024;
+  const TICK = +process.env.DESK_IDLE_TICK || 60000, KEEP = 4 * 1024 * 1024;
   const WITH_CLIENT = process.env.DESK_PTYD_EXIT_WITH_CLIENT; // tests only: everything ends when the app does
   const log = m => { try { fs.appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`); } catch {} };
   process.on('uncaughtException', e => log('uncaught ' + (e && e.stack))); // one bad message must not take every session down
@@ -35,24 +35,25 @@ function server() {
   let emptySince = Date.now();
   const handle = (m, c) => {
     const s = S.get(m.key);
-    if (m.t === 'hello') out({ t: 'hello', proto: PROTO, count: S.size }, c);
+    if (m.t === 'hello') out({ t: 'hello', proto: PROTO, count: S.size, snapshot: true }, c);
     else if (m.t === 'list') out({ t: 'list', items: [...S].map(([key, x]) => ({ key, pid: x.p.pid, meta: x.meta })) }, c);
     else if (m.t === 'open') {
       try {
         const p = pty.spawn(m.shell, m.args, { name: 'xterm-256color', cols: m.cols, rows: m.rows, cwd: m.cwd, env: m.env });
-        const x = { p, meta: m.meta, buf: [], size: 0, last: Date.now(), cols: m.cols, rows: m.rows };
+        const x = { p, meta: m.meta, buf: [], size: 0, cols: m.cols, rows: m.rows };
         S.set(m.key, x);
-        p.onData(d => { x.last = Date.now(); x.buf.push(d); x.size += d.length; while (x.size > KEEP && x.buf.length > 1) x.size -= x.buf.shift().length; out({ t: 'data', key: m.key, d }); });
+        p.onData(d => { x.buf.push(d); x.size += d.length; while (x.size > KEEP && x.buf.length > 1) x.size -= x.buf.shift().length; out({ t: 'data', key: m.key, d }); });
         p.onExit(() => { S.delete(m.key); out({ t: 'exit', key: m.key }); if (!S.size) emptySince = Date.now(); });
         out({ t: 'opened', key: m.key, pid: p.pid }, c);
       } catch (e) { log('open failed ' + e.message); out({ t: 'opened', key: m.key, error: e.message }, c); }
     }
+    else if (m.t === 'snapshot' && s) out({ t: 'snapshot', key: m.key, d: s.buf.join(''), size: s.size }, c);
     else if (m.t === 'attach' && s) { // replay what was on screen, then a size change makes the program redraw itself cleanly
       out({ t: 'data', key: m.key, d: s.buf.join('') }, c);
       const cols = m.cols || s.cols, rows = m.rows || s.rows; s.cols = cols; s.rows = rows;
       try { s.p.resize(Math.max(cols - 1, 2), rows); setTimeout(() => { try { S.has(m.key) && s.p.resize(cols, rows); } catch {} }, 80); } catch {}
     }
-    else if (m.t === 'write' && s) { s.last = Date.now(); s.p.write(m.d); }
+    else if (m.t === 'write' && s) s.p.write(m.d);
     else if (m.t === 'resize' && s) { s.cols = m.cols; s.rows = m.rows; try { s.p.resize(m.cols, m.rows); } catch {} }
     else if (m.t === 'kill' && s) s.p.kill();
     else if (m.t === 'stopAll') { for (const x of S.values()) x.p.kill(); out({ t: 'stopped' }, c); }
@@ -62,15 +63,8 @@ function server() {
     clients.add(c); c.on('error', () => {}); c.on('close', () => { clients.delete(c); emptySince = Date.now(); if (WITH_CLIENT && !clients.size) bye(); });
     lines(c, m => handle(m, c));
   });
-  // Stops sessions nobody has touched for a day, unless Claude is mid-task. The chat stays saved and can be reopened.
-  setInterval(() => {
-    for (const [key, x] of S) {
-      if (Date.now() - x.last < IDLE_MS) continue;
-      let busy = false; try { busy = JSON.parse(fs.readFileSync(path.join(HOME, '.claude/sessions', x.p.pid + '.json'), 'utf8')).status === 'busy'; } catch {}
-      if (!busy) { log(`idle stop ${key} pid ${x.p.pid}`); x.p.kill(); }
-    }
-    if (!S.size && !clients.size && Date.now() - emptySince > 10000) bye(); // nothing to hold, go away
-  }, TICK);
+  // Sessions are only ever closed by the user. The helper itself goes away once it holds none.
+  setInterval(() => { if (!S.size && !clients.size && Date.now() - emptySince > 10000) bye(); }, TICK);
   // Phone alert: once per wait, when Claude has been waiting on an answer or permission this long. Runs here so it still works with the app closed.
   const PHONE_AFTER = +process.env.DESK_PHONE_AFTER || 90000, liveOf = pid => { try { return JSON.parse(fs.readFileSync(path.join(HOME, '.claude/sessions', pid + '.json'), 'utf8')); } catch { return {}; } };
   setInterval(() => {

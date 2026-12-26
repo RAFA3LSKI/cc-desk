@@ -11,9 +11,10 @@ put('vault/Animals/Extinct list.md', 'My extinct animals project: dodo, thylacin
 put('vault/Cooking.md', 'pasta recipe with tomatoes');
 put('vault/Personal/Bank.md', 'extinct animals PERSONAL-BANK');
 put('vault/Passwords.md', 'extinct animals PASSFILE');
+put('.claude/hooks/session-digest.compressed.md', 'DIGEST-RULE sample before bulk');
 const chat = () => [{ k: 'user', text: 'we were talking about the thylacine' }, { k: 'tool', desc: 'TOOLNOISE' }, { k: 'bot', text: 'CHAT-REPLY about thylacine' }];
 const out = require('./context')('do deep research on extinct animals', { home, cwd, sessionId: 'x', chat });
-for (const want of ['GLOBAL-RULE', 'PROJECT-RULE', 'MEMORY-LINE', 'dodo', 'CHAT-REPLY', 'we were talking', 'LATE-PROJECT-NOTE']) assert(out.includes(want), 'missing ' + want);
+for (const want of ['GLOBAL-RULE', 'PROJECT-RULE', 'MEMORY-LINE', 'dodo', 'CHAT-REPLY', 'we were talking', 'LATE-PROJECT-NOTE', 'DIGEST-RULE']) assert(out.includes(want), 'missing ' + want);
 for (const bad of ['pasta', 'PERSONAL-BANK', 'PASSFILE', 'sk-filler','someone@example.com', 'TOOLNOISE']) assert(!out.includes(bad), 'leaked ' + bad);
 assert(out.length < 26000, 'too big');
 assert.strictEqual(require('./context')('hi', { home: path.join(home, 'nothing'), cwd: '/nope', chat: () => [] }), '', 'empty home gives empty context');

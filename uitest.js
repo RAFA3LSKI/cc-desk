@@ -9,8 +9,7 @@ if (!process.versions.electron) {
   const before = realFiles.map(sha);
   const H = fs.mkdtempSync(path.join(os.tmpdir(), 'deskui-')), C = path.join(H, '.claude');
   fs.mkdirSync(path.join(C, 'sessions'), { recursive: true }); fs.mkdirSync(path.join(C, 'agents'), { recursive: true }); fs.mkdirSync(path.join(C, 'skills'), { recursive: true }); fs.writeFileSync(path.join(C, 'agents', 'demo-agent.md'), '---\nname: demo-agent\ndescription: Does demo things\n---\n');
-  fs.copyFileSync(realFiles[0], path.join(C, 'settings.json'));
-  if (fs.existsSync(realFiles[1])) fs.copyFileSync(realFiles[1], path.join(H, '.claude-desk.json'));
+  { const s = JSON.parse(fs.readFileSync(realFiles[0], 'utf8')); s.hooks = { Stop: [{ hooks: [{ type: 'command', command: 'true # keep me' }] }] }; fs.writeFileSync(path.join(C, 'settings.json'), JSON.stringify(s, null, 2)); } // your own app settings stay out: this tests what a new user gets
   { const df = path.join(H, '.claude-desk.json'); let d = {}; try { d = JSON.parse(fs.readFileSync(df, 'utf8')); } catch {} d.view = 'term'; fs.writeFileSync(df, JSON.stringify(d)); } // sandbox copy only: the fake-shell flows type into the terminal; the chat flow switches to chat itself
   fs.writeFileSync(path.join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'test@example.com', planDisplayName: 'Max' } }));
   // fixtures: 4 small real session files (top-level uuid.jsonl, real user prompt, cwd that exists)
@@ -22,15 +21,16 @@ if (!process.versions.electron) {
       const rows = fs.readFileSync(f, 'utf8').split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
       const cwd = (rows.find(r => r.cwd) || {}).cwd;
       if (!cwd || !fs.existsSync(cwd) || !rows.some(r => r.type === 'user')) continue;
-      fs.mkdirSync(path.join(C, 'projects', d), { recursive: true }); fs.writeFileSync(path.join(C, 'projects', d, n), fs.readFileSync(f, 'utf8').replaceAll('"entrypoint":"sdk-cli"', '"entrypoint":"cli"')); /* scripted runs count as normal chats here */ picked.push(f); } }
+      fs.mkdirSync(path.join(C, 'projects', d), { recursive: true }); fs.writeFileSync(path.join(C, 'projects', d, n), fs.readFileSync(f, 'utf8').replaceAll('"entrypoint":"sdk-cli"', '"entrypoint":"cli"').replaceAll('"usage":', '"usage_off":')); /* scripted runs count as normal chats here; no usage rows of their own, flow 40 counts exact totals */ picked.push(f); } }
   // fake login shell: no real claude. "mcp" call answers a fixed list, anything else just idles like a terminal session.
-  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\necho "$*" >> "$HOME/argv"\ncase "$*" in *no-session-persistence*) cat >/dev/null; sleep 0.5; echo "BETTER PROMPT";; *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(H, 'fakesh'), '#!/bin/sh\necho "$*" >> "$HOME/argv"\ncase "$*" in *--ephemeral*) cat >/dev/null; [ -f "$HOME/codex-ok" ] && echo "GPT BETTER" > "$DESK_GPT_OUT"; exit 0;; *no-session-persistence*) cat >/dev/null; sleep 0.5; printf "BETTER PROMPT\\n===NOTES===\\nassumed X\\nASK: What proves it?\\n";; *mcp*) echo "claude.ai Fake: https://x - Connected";; *) [ -f "$HOME/probe" ] && while read l; do echo "GOT:$l SIZE:$(stty size)"; done; exec sleep 600;; esac\n', { mode: 0o755 });
   console.log('sandbox HOME:', H, '| fixtures:', picked.length);
   const env = { ...process.env, HOME: H, SHELL: path.join(H, 'fakesh'), DESK_UITEST: '1', DESK_PTYD_EXIT_WITH_CLIENT: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.DESK_SMOKE;
-  const r = cp.spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 180000 });
+  const r = cp.spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 600000 });
   const after = realFiles.map(sha), same = before.every((h, i) => h === after[i]);
   console.log(`REAL FILES UNCHANGED: ${same ? 'PASS' : 'FAIL'} (settings.json ${before[0].slice(0, 12)} -> ${after[0].slice(0, 12)}, .claude-desk.json ${before[1].slice(0, 12)} -> ${after[1].slice(0, 12)})`);
-  process.exit(r.status || (same ? 0 : 1));
+  if (r.status === null) console.log(`DID NOT FINISH: killed (${r.signal}), no result`); // a killed run used to exit 0, which read as a pass
+  process.exit(r.status === null ? 1 : r.status || (same ? 0 : 1));
 }
 
 // ---------------- driver (Electron) ----------------
@@ -51,6 +51,8 @@ async function run() {
   const win = BrowserWindow.getAllWindows()[0], wc = win.webContents;
   wc.on('console-message', (e, lvl, msg) => lvl >= 3 && jserr.push(msg));
   const R = js => wc.executeJavaScript(js);
+  // wait for the result, not a fixed time: a busy Mac made flows fail on and off (2026-12-22)
+  const until = async (js, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await R(js)) return true; return false; };
   const flow = async (name, fn) => { fails = []; try { await fn(); } catch (e) { fails.push('EXC ' + e.message + (jserr.length ? ' JSERR ' + jserr.slice(-2).join(' / ') : '')); } results.push([name, fails.length ? 'FAIL' : 'PASS', fails.join(' | ')]); if (process.env.UI_VERBOSE) console.log(name, fails.length ? 'FAIL ' + fails.join(' | ') : 'PASS'); };
   const note = (name, why) => results.push([name, 'NOT_TESTED', why]);
   await new Promise(r => wc.isLoading() ? wc.once('did-finish-load', r) : r()); await sleep(2000);
@@ -69,6 +71,17 @@ async function run() {
     ok(!r.leaks.length, 'hidden elements displayed: ' + r.leaks); ok(!r.overlays.length, 'visible on launch: ' + r.overlays);
     ok(r.empty !== 'none', 'empty state not shown'); ok(r.terms === 0, 'terms on launch ' + r.terms); ok(r.title === 'CC Desk', 'title ' + r.title);
     ok(r.acct === 'test@example.com', 'account label ' + r.acct); ok(r.tip > 5, 'tip bar empty');
+  });
+  await flow('01b public defaults: Enhance, notes and the add-on are off, no Recovery', async () => {
+    const d = (await R(`ipc.invoke('settings')`)).desk; ok(d.enhance === false && d.enhanceNotes === false && d.addon === false, 'defaults ' + JSON.stringify(d));
+    await R(`$('new').click()`); await sleep(1000); await R(`setView(tabs[active], 'chat')`); await sleep(300);
+    const seen = JSON.parse(await R(`JSON.stringify(['.cenh', '.cnudge', '.cpause'].filter(s => tabs[active].chatEl.querySelector(s).getBoundingClientRect().width > 0))`)); ok(!seen.length, 'shown by default: ' + seen);
+    ok(await R(`!$('recoveryBtn')`), 'Recovery button is there');
+    // the working line stays out of sight while Claude works, and Esc still stops it
+    const l = JSON.parse(await R(`(() => { const t = tabs[active], sent = [], real = ipc.send; t.live.hidden = false; const shown = t.live.getBoundingClientRect().height > 0; ipc.send = (c, k, x) => sent.push(x);
+      t.ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); ipc.send = real; t.live.hidden = true; return JSON.stringify({ shown, esc: sent.includes('\\x1b') }); })()`));
+    ok(!l.shown, 'working line shown'); ok(l.esc, 'Esc no longer stops Claude'); ok(!/nudge/.test(fs.readFileSync(SETF, 'utf8')), 'add-on hooks installed while it is off');
+    await R(`closeTab(active)`); await sleep(300);
   });
   await flow('02 sidebar lists fixture sessions with titles', async () => {
     const t = await items(); ok(fixtures.length >= 3, 'only ' + fixtures.length + ' fixtures');
@@ -173,6 +186,7 @@ async function run() {
     }
     const n0 = opened.length; await R(`$('kofi').click()`); await sleep(300);
     ok(opened.length === n0 + 1 && opened[n0] === 'https://ko-fi.com/ralski', 'Ko-fi link: ' + opened.slice(n0)); ok(await R(`document.querySelector('#setNav .nv.on').dataset.p`) === 'app', 'Ko-fi click changed the Settings page');
+    await R(`$('contact').click()`); await sleep(300); ok(opened[n0 + 1] === 'https://discord.gg/bQMyu8usrC' && /general Discord server/.test(await R(`$('contact').textContent`)), 'contact link: ' + opened.slice(n0 + 1));
   });
   // open a tab so font-size can be observed, then exercise every control
   await R(`document.querySelector('#list .it[data-id="${S1.id}"]').click()`);
@@ -345,6 +359,38 @@ async function run() {
     await R(`tabs[${JSON.stringify(k)}].sessionId = ${JSON.stringify(id(1))}; syncTabTitles()`); await sleep(150); ok(await R(`tabs[${JSON.stringify(k)}].title`) === 'Fix the login page' && await R(`$('title').textContent`) === 'Fix the login page', 'open tab did not take the real title');
     await R(`closeTab(${JSON.stringify(k)})`);
   });
+  await flow('32q questions on real Claude screens: folder trust, wrapped permission labels, scrolled list, multi-select Submit, stale click, repeat prompt, composer held back', async () => {
+    await R(`$('new').click()`); await sleep(400);
+    const screen = t => R(`new Promise(r => { const t = tabs[active]; t.term.reset(); t.term.write(${JSON.stringify(t.replace(/\n/g, '\r\n'))}, () => { scanTerm(t); r(); }); })`);
+    const menu = async () => JSON.parse(await R(`JSON.stringify(tabs[active].menu)`) || 'null');
+    const click = label => R(`(() => { __w.length = 0; const b = [...tabs[active].ask.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}); if (b) b.click(); return b ? __w.join('') : 'NO BUTTON'; })()`);
+    const shown = () => R(`!tabs[active].ask.hidden`), D = '\x1b[B', U = '\x1b[A', rule = '─'.repeat(40);
+    await R(`window.__w = []; window.__o = ipc.send; ipc.send = (c, k, d) => { if (c === 'write') __w.push(d); else __o.call(ipc, c, k, d); }; 0`);
+    // Screens below are copied from claude 2.1.358.
+    await screen(rule + '\n Trust this folder?\n\n /tmp/x\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel');
+    ok((await menu())?.opts.map(o => o.label).join('|') === 'No, exit|Yes, I trust this folder' && await shown(), 'trust dialog has no buttons: ' + JSON.stringify(await menu()));
+    await R(`tabs[active].ta.value = 'hello'; __w.length = 0; chatSend(tabs[active], active); 0`); await sleep(300);
+    ok(await R(`__w.length`) === 0 && await R(`tabs[active].ta.value`) === 'hello', 'composer typed into a question: ' + JSON.stringify(await R(`__w`)));
+    ok(await click('Yes, I trust this folder') === D + '\r', 'trust click keys');
+    const PERM = ' Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to\n      /tmp/cap from this project\n   3. No\n\n tab to amend · esc to cancel';
+    await screen(PERM);
+    ok((await menu())?.opts[1].label === 'Yes, and always allow access to /tmp/cap from this project', 'wrapped label cut: ' + JSON.stringify(await menu()));
+    // the same prompt twice in a row: the buttons must come back
+    ok(await click('Yes') === '\r' && !(await shown()), 'Yes click');
+    ok(await click('Yes') === '', 'second click sent keys again');
+    await sleep(1700); await R(`scanTerm(tabs[active]), 0`); ok(await shown(), 'identical next prompt got no buttons');
+    // the screen changed between the last scan and the click: nothing is sent
+    await R(`new Promise(r => { const t = tabs[active]; window.__sc = scanTerm; scanTerm = () => {}; t.term.reset(); t.term.write('Delete everything?\\r\\n❯ 1. Yes, delete\\r\\n  2. No', () => { scanTerm = __sc; r(); }); })`);
+    ok(await click('Yes') === '', 'a stale button answered a different question');
+    await screen(' Which plan?\n ❯ 1. Big-bang cutover: migrate everything\n      in one window\n      Freeze writes to the old system\n   ↓ 4 more\n\n enter to select · esc to cancel');
+    ok((await menu())?.opts.length === 1 && await shown(), 'scrolled list: no buttons');
+    ok(await R(`!!tabs[active].ask.querySelector('[data-term]')`), 'scrolled list: no way to the other options');
+    const MULTI = on => rule + '\n  Which pairs?\n' + ['1. [ ] Pair A', '2. [✔] Pair B', '3. [ ] Type something else', '   Submit'].map((x, i) => (i === on ? '  ❯ ' : '    ') + x).join('\n') + '\n\n  ↑/↓ to navigate · space to toggle · esc to cancel';
+    await screen(MULTI(0)); ok(await click('Submit') === D + D + D + '\r', 'multi-select has no working Submit');
+    await screen(MULTI(3)); ok((await menu())?.sel === 3, 'buttons vanish with the cursor on Submit: ' + JSON.stringify(await menu()));
+    await sleep(1600); await screen(MULTI(3)); ok(await click('[ ] Pair A') === U + U + U + '\r', 'option click from Submit row');
+    await R(`ipc.send = __o; 0`);
+  });
   await flow('Cmd+A selects the prompt, Backspace clears it', async () => {
     await R(`$('new').click()`); await sleep(400);
     const T = `tabs[active].term`, key = (k, c, meta) => R(`${T}.textarea.dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(k)}, keyCode:${c}, metaKey:${!!meta}, bubbles:true, cancelable:true}))`);
@@ -367,8 +413,9 @@ async function run() {
     await R(`scanTerm(tabs[active]), 0`); const qm = JSON.parse(await R(`JSON.stringify(tabs[active].menu)`) || 'null');
     ok(qm && qm.opts.map(o => o.label).join('|') === 'Wrinkles/fine lines (Recommended)|Dark spots|Type something.|Chat about this' && qm.sel === 0 && /Q2: which pain point/.test(qm.q), 'question menu with descriptions not read: ' + JSON.stringify(qm));
     const ty = JSON.parse(await R(`(async () => { const t = tabs[active], btn = [...t.ask.querySelectorAll('[data-opt]')].find(b => /^Type something/.test(b.textContent)); if (!btn) return JSON.stringify({ err: 'no Type button' });
-      btn.click(); const inp = t.ask.querySelector('.ctype'); if (!inp) return JSON.stringify({ err: 'no text box' }); inp.value = 'purple dragon'; __w.length = 0;
+      window.__sc = scanTerm; btn.click(); scanTerm = () => {}; const inp = t.ask.querySelector('.ctype'); if (!inp) return JSON.stringify({ err: 'no text box' }); inp.value = 'purple dragon'; __w.length = 0;
       t.ask.querySelector('[data-typesend]').click(); await new Promise(r => setTimeout(r, 600)); return JSON.stringify({ w: __w.join(''), hidden: t.ask.hidden }); })()`));
+    await R(`scanTerm = window.__sc; 0`);
     ok(ty.w === '\x1b[B\x1b[Bpurple dragon\r' && ty.hidden, 'Type something box: ' + JSON.stringify(ty));
     for (const box of ['[ ] ', '☐ ', '[×] ']) { // multi-select question: every row has a checkbox, Type something has no full stop
       await screen('Q1: which pairs?\r\n\r\n❯ 1. [ ] Pair A\r\n  2. [ ] Pair B\r\n  3. ' + box + 'Type something\r\n' + '─'.repeat(40) + '\r\n  4. Chat about this\r\n\r\nEnter to select · Esc to cancel');
@@ -409,7 +456,7 @@ async function run() {
     ok(r.lines.length === 3 && r.ims.length === 3, 'thumbnails lost after a redraw: ' + JSON.stringify(r.lines));
     // Claude's fullscreen mode (alternate screen, only the visible rows exist): the image hook's line anchors it; a folded "Read 1 file" alone must NOT guess
     const ALT = '\x1b[?1049h' + '\r\n'.repeat(60) + '\x1b[H\x1b[2J\r\n\r\n\r\n❯ look [Image #1]\r\n\r\n⏺ Read 1 file\r\n    PostToolUse:Read says: image: shot\r\n    one.png\r\n\r\n⏺ Read 1 file\r\n\r\n⏺ Some reply.\r\n──────────\r\n❯ \r\n──────────\r\n';
-    await R(`${T}.term.resize(${T}.term.cols, ${T}.term.rows - 6)`); // like Raf's real tab: shrunk, then fullscreen mode, so its buffer holds more lines than the screen
+    await R(`${T}.term.resize(${T}.term.cols, ${T}.term.rows - 6)`); // like your real tab: shrunk, then fullscreen mode, so its buffer holds more lines than the screen
     await R(`${T}.term.write(${JSON.stringify(ALT)})`); await sleep(700); r = await state();
     ok(await R(`${T}.term.buffer.active.viewportY`) > 0, 'test setup: fullscreen buffer should start below line 0 here');
     ok(await R(`${T}.term.buffer.active.type`) === 'alternate', 'not on the alternate screen');
@@ -422,7 +469,7 @@ async function run() {
     await R(`closeTab(${k})`);
   });
   await flow('32 new tab opened in split view: the pty gets the pane size, typing reaches it', async () => {
-    // Raf 2026-11-08: new tabs sometimes opened garbled until a layout switch. The tab's resize to its pane was dropped while the pty was still starting.
+    // 2026-11-08: new tabs sometimes opened garbled until a layout switch. The tab's resize to its pane was dropped while the pty was still starting.
     await R(`document.querySelector('#layouts [data-l="cols2"]').click()`); await sleep(200);
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const k = await R(`active`); await R(`ipc.send('write', active, 'ping\\r')`); await sleep(700);
@@ -453,11 +500,11 @@ async function run() {
     // transcript: a sandbox jsonl, tab pointed at it, one poll
     const sid = '44444444-4444-4444-8444-000000000001', dir = path.join(os.homedir(), '.claude/projects/-chatfix'); fs.mkdirSync(dir, { recursive: true });
     const line = (type, content) => JSON.stringify({ type, message: { role: type, content }, uuid: Math.random().toString(36), timestamp: new Date().toISOString() });
-    fs.writeFileSync(path.join(dir, sid + '.jsonl'), line('user', 'question from raf') + '\n' + line('assistant', [{ type: 'text', text: 'answer from claude' }]) + '\n');
+    fs.writeFileSync(path.join(dir, sid + '.jsonl'), line('user', 'question from user') + '\n' + line('assistant', [{ type: 'text', text: 'answer from claude' }]) + '\n');
     await R(`(async () => { const t = tabs[${key}]; t.sessionId = '${sid}'; await pollChat(t); })()`);
     const m = JSON.parse(await R(`JSON.stringify([...tabs[${key}].chatEl.querySelectorAll('.cme')].map(e => e.textContent).concat([...tabs[${key}].chatEl.querySelectorAll('.cbody')].map(e => e.textContent.trim())))`));
-    ok(m.includes('question from raf') && m.includes('answer from claude'), 'transcript did not render as .cme/.cbody ' + JSON.stringify(m));
-    // copy button on text blocks (2026-12-13): the exact block text, nothing else; Raf's real clipboard is stubbed out
+    ok(m.includes('question from user') && m.includes('answer from claude'), 'transcript did not render as .cme/.cbody ' + JSON.stringify(m));
+    // copy button on text blocks (2026-12-13): the exact block text, nothing else; your real clipboard is stubbed out
     const fence = '```\nHi there, line one\n\n  indented & <two>\n```';
     const cp = await R(`(async () => { const real = navigator.clipboard.writeText; let got = null; navigator.clipboard.writeText = async s => { got = s; };
       const d = document.createElement('div'); d.className = 'cbody'; d.innerHTML = md(${JSON.stringify(fence)}); tabs[${key}].col.appendChild(d);
@@ -468,7 +515,7 @@ async function run() {
       const d = document.createElement('div'); d.className = 'cbody'; d.innerHTML = md('mail \`a@b.co\` now'); tabs[${key}].col.appendChild(d);
       d.querySelector('code').click(); await new Promise(r => setTimeout(r, 50)); navigator.clipboard.writeText = real; d.remove(); return got; })()`);
     ok(chip === 'a@b.co', 'click-to-copy chip: ' + chip);
-    // sent-bubble dedupe (Raf 2026-11-10, "double texts"): a mid-turn message lands as a queued_command attachment, not a user line;
+    // sent-bubble dedupe (2026-11-10, "double texts"): a mid-turn message lands as a queued_command attachment, not a user line;
     // each transcript copy must clear only ITS own pending bubble, so a stale one can't make the next message show twice.
     const send = s => R(`(() => { const t = tabs[${key}]; t.ta.value = ${JSON.stringify(s)}; chatSend(t, ${key}); })()`);
     const bubbles = () => R(`JSON.stringify([...tabs[${key}].col.querySelectorAll('.cme')].map(e => (e.classList.contains('pend') ? 'P:' : '') + (e.dataset.text || e.firstChild.textContent)))`).then(JSON.parse);
@@ -488,6 +535,17 @@ async function run() {
     fs.appendFileSync(path.join(dir, sid + '.jsonl'), JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_bg1</tool-use-id>\n<status>completed</status>\n</task-notification>' }) + '\n');
     await R(`(async () => { await pollChat(tabs[${key}]); })()`);
     const b2 = JSON.parse(await R(bgState)); ok(!b2.on, 'still-running line did not hide after the job finished ' + JSON.stringify(b2));
+    // reply check (2026-12-23): 3+ questions as the first reply to a prompt Enhance wrote warns once; an ordinary prompt never does
+    const turn = async (u, a) => { fs.appendFileSync(path.join(dir, sid + '.jsonl'), line('user', u) + '\n' + line('assistant', [{ type: 'text', text: a }]) + '\n'); await R(`(async () => { await pollChat(tabs[${key}]); })()`); return R(`tabs[${key}].col.querySelectorAll('.askwarn').length`); };
+    const asks = 'Which site?\nWhat colour?\nWhen do you need it?';
+    ok(await turn('plain prompt', asks) === 0, 'warned on a plain prompt'); await R(`tabs[${key}].enhanced = 'IMPROVED'; 0`); ok(await turn('another plain one', asks) === 0, 'warned on a plain prompt after an Enhance');
+    ok(await turn('IMPROVED\nbuild it', 'On it. Did you know? Started.\n```\nx ?\ny ?\nz ?\n```') === 0, 'warned on a reply that started');
+    ok(await turn('IMPROVED\nRead the file', asks) === 1, 'no warning for three questions after an improved prompt');
+    ok(await turn('\n\n<pasted_content id="ab12">\nIMPROVED\nbuild it all\n</pasted_content id="ab12">', asks) === 2, 'no warning when the improved prompt arrived as a paste');
+    fs.appendFileSync(path.join(dir, sid + '.jsonl'), line('user', 'IMPROVED\nbuild it') + '\n' + [1, 2, 3].map(n => line('assistant', [{ type: 'tool_use', id: 'toolu_w' + n, name: 'Read', input: {} }])).join('\n') + '\n' + line('assistant', [{ type: 'text', text: asks }]) + '\n');
+    await R(`(async () => { await pollChat(tabs[${key}]); })()`);
+    ok(await R(`tabs[${key}].col.querySelectorAll('.askwarn').length`) === 2, 'warned after the work had started');
+    ok(await turn('IMPROVED\nbuild that', '1. **Which site?** My pick: the shop.\n2. Which colour? (default: blue)\n3. When? Friday?') === 3, 'no warning for questions that carry a pick');
     await R(`closeTab(${key})`);
   });
   // Pane tree (2026-11-08): drag tabs between panes, resize each pane on its own, no pane cap, split any pane.
@@ -589,6 +647,7 @@ async function run() {
     await R(`document.querySelector('#layouts [data-l="one"]').click()`); await sleep(200);
     await R(`document.querySelector('#layouts [data-l="mine"]').click()`); await sleep(200);
     ok(await R(`leaves().length === 4 && layout === 'mine' && JSON.stringify([tree.r, tree.c[0].r, tree.c[1].r]) === '[[0.3,0.7],[0.2,0.8],[0.65,0.35]]' && $('mine').classList.contains('on')`), 'star layout did not restore the saved sizes');
+    ok(await R(`/Click: .*saved layout/.test($('mine').title) && /Right-click: save/.test($('mine').title)`), 'star tooltip does not say what click and right-click do');
     await R(`$('nPanes').value = 5; $('nPanes').dispatchEvent(new Event('change'))`); await sleep(200);
     ok(await R(`leaves().length === 5 && $('nPanes').value === '5' && gridTree(5).c.length === 2 && gridTree(5).c[1].c.length === 2`), 'number box should lay out 5 evenly (3+2) and show 5');
     await R(`$('addPane').click()`); await sleep(100);
@@ -645,20 +704,144 @@ async function run() {
     ok(await R(`$('mdlSel').value === 'fable' && $('effSel').value === 'high'`), 'picker forgot this session\'s pick');
     await R(`tabs[active].menu = { sel: 1, opts: ['Yes', 'No'] }; $('mdlSel').value = 'haiku'; $('mdlSel').dispatchEvent(new Event('change')); tabs[active].menu = null; 0`); await sleep(900);
     ok(!/GOT:\/model haiku/.test(await scr()), 'typed into a session that was showing a question'); ok(await R(`$('mdlSel').value === 'fable'`), 'picker did not go back after the blocked pick');
+    // A question that shows up after the pick, before the command is typed (0 ms) or before its Enter (60 ms).
+    const ask = "tabs[active].term.write('\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n')", unask = async () => { await R(`ipc.send('write', active, '\\x15'); tabs[active].term.write('\\x1b[2J\\x1b[H', () => scanTerm(tabs[active])); 0`); await sleep(400); };
+    await R(`${ask}; $('mdlSel').value = 'haiku'; $('mdlSel').dispatchEvent(new Event('change')); 0`); await sleep(900);
+    ok(!/\/model haiku/.test(await scr()), 'typed the command into a question that came up after the pick'); ok(await R(`$('mdlSel').value === 'fable' && /waiting on a question/.test($('tip').textContent)`), 'no tip / picker not put back');
+    await unask();
+    await R(`$('effSel').value = 'low'; $('effSel').dispatchEvent(new Event('change')); setTimeout(() => ${ask}, 60); 0`); await sleep(900);
+    ok(/\/effort low/.test(await scr()) && !/GOT:\/effort low/.test(await scr()), 'Enter pressed into a question that came up before it'); ok(await R(`$('effSel').value === 'high'`), 'effort picker not put back'); ok(await R(`tabs[active].left === '/effort low'`), 'the half-typed command was not remembered');
+    await unask();
+    // The command typed before the block must not stay in the prompt box: once the question is gone and the box holds exactly it, it is erased.
+    const erased = box => R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H──────────\\r\\n❯ ${box}\\r\\n──────────', () => { const sent = [], send = ipc.send; ipc.send = (c, k, d) => sent.push(d); tabs[active].left = '/effort low'; unleft(active); ipc.send = send; done(sent.join('')); }))`);
+    ok((await erased('/effort low and more')) === '', 'erased text the user added to');
+    ok((await erased('/effort low\\r\\n  my second line')) === '', 'erased into a second line the user typed');
+    ok((await erased('/effort low')) === '\x7f'.repeat(11), 'the blocked command was left in the prompt box');
+    // Through pick(): right after erasing, the box still shows the old command, which must not be taken for a draft (ctrl+s on it).
+    const viaPick = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H──────────\\r\\n❯ /effort low\\r\\n──────────', () => { const sent = [], send = ipc.send, k = active, t = tabs[k]; ipc.send = (c, i, d) => sent.push(d); t.left = '/effort low'; pick('model', '/model', 'haiku'); tabs[k] = { ...t }; setTimeout(() => { tabs[k] = t; ipc.send = send; done(sent.join('')); }, 600); }))`);
+    ok(viaPick === '\x7f'.repeat(11), 'a pick after a blocked one sent more than the erase: ' + JSON.stringify(viaPick));
+    // The 1.5 s poll erased it just before the pick: the box still shows it, so no ctrl+s.
+    const polled = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H──────────\\r\\n❯ /effort low\\r\\n──────────', () => { const sent = [], send = ipc.send, k = active, t = tabs[k]; ipc.send = (c, i, d) => sent.push(d); t.left = '/effort low'; unleft(k); pick('model', '/model', 'haiku'); tabs[k] = { ...t }; setTimeout(() => { tabs[k] = t; ipc.send = send; done(sent.join('')); }, 600); }))`);
+    ok(polled === '\x7f'.repeat(11), 'a pick right after the poll erased sent more than the erase: ' + JSON.stringify(polled));
+    // No prompt box once (a redraw) keeps the memory; twice in a row drops it. A new pick drops an older one.
+    const miss = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H', () => { const k = active, t = tabs[k]; t.left = '/effort low'; t.miss = 0; unleft(k); const a = t.left; unleft(k); const b = t.left; t.left = '/effort low'; t.miss = 0; const send = ipc.send; ipc.send = () => {}; pick('model', '/model', 'haiku'); const c = t.left; tabs[k] = { ...t }; setTimeout(() => { tabs[k] = t; ipc.send = send; done(JSON.stringify([a, b, c])); }, 600); }))`);
+    ok(miss === '["/effort low","",""]', 'left kept/dropped wrongly: ' + miss);
+    // A long draft scrolls inside the box: the top rule reads "─── ↑ 4 more ───". It is still a draft, so a pick must stash it.
+    const scrolled = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H─── ↑ 4 more ───\\r\\n  the end of a long draft\\r\\n──────────', () => done(draftLen(tabs[active].term))))`);
+    ok(scrolled > 0, 'a scrolled draft read as empty');
+    // A reply quoting that line is indented; the real rule starts at column 0.
+    const quoted = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H  ─── ↑ 4 more ───\\r\\n──────────\\r\\n❯ \\r\\n──────────', () => done(draftLen(tabs[active].term))))`);
+    ok(quoted === 0, 'a quoted scroll marker in a reply read as a draft');
+    // A prompt recalled with Up: the top rule reads "─── History 65/65 ───".
+    const recalled = await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H─── History 65/65 ───\\r\\n  the end of a recalled prompt\\r\\n──────────', () => done(draftLen(tabs[active].term))))`);
+    ok(recalled > 0, 'a recalled prompt read as empty');
+    await R(`new Promise(done => tabs[active].term.write('\\x1b[2J\\x1b[H', done))`);
     await R(`saveSetting('model', 'sonnet')`); edit(j => { j.model = 'fable'; }); await sleep(2600); ok(cur().model === 'sonnet', 'a default changed in Settings was not the one held: ' + cur().model);
     await R(`saveSetting('model', 'opus')`);
+    // The session's real model, from its transcript (a /model typed by hand).
+    const sid = '39000000-0000-4000-8000-000000000039', dir = path.join(os.homedir(), '.claude/projects/-mdlfix'), tf = path.join(dir, sid + '.jsonl');
+    const reply = (model, ago = 0, extra = {}) => fs.appendFileSync(tf, JSON.stringify({ type: 'assistant', timestamp: new Date(Date.now() - ago).toISOString(), sessionId: sid, ...extra, message: { model, content: [{ type: 'text', text: 'ok' }] } }) + '\n');
+    const shown = async () => { await sleep(2600); return R(`$('mdlSel').value`); };
+    fs.mkdirSync(dir, { recursive: true }); reply('claude-sonnet-5-6'); reply('<synthetic>'); reply('claude-haiku-5-5', 0, { isSidechain: true });
+    await R(`tabs[active].sessionId = '${sid}'; 0`);
+    let v = await shown(); ok(v === 'sonnet', 'picker not showing the transcript model: ' + v);
+    await pickSel('mdlSel', 'fable'); reply('claude-sonnet-5-6', 60000); v = await shown(); ok(v === 'fable', 'a reply older than the pick undid it: ' + v);
+    reply('claude-haiku-5-5'); v = await shown(); ok(v === 'haiku', 'a newer reply not shown: ' + v);
+    // A pick while Claude is working: the running reply's later blocks are still the old model.
+    await R(`window.__st = statusOf; statusOf = () => 'busy'; 0`); await pickSel('mdlSel', 'fable'); await sleep(900); await R(`statusOf = () => 'waiting'; 0`); await sleep(2600); await R(`statusOf = () => 'busy'; 0`); reply('claude-haiku-5-5'); v = await shown(); await R(`statusOf = window.__st; 0`); ok(v === 'fable', 'the reply still running undid the pick: ' + v);
+    await sleep(2600); reply('claude-sonnet-5-6'); v = await shown(); ok(v === 'sonnet', 'after the turn the transcript model is not shown: ' + v);
+    ok(cur().model === 'opus' && !/GOT:\/model (haiku|sonnet)/.test(await scr()), 'showing the model changed the default or typed into the session');
+    fs.rmSync(dir, { recursive: true });
+  });
+  await flow('47 add-on: buttons and hooks only while its switch is on, hint is queued for this chat, view fills, idle chat refused', async () => {
+    const sid = '00000000-0000-4000-8000-000000000047', before = fs.readFileSync(SETF, 'utf8');
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    await R(`saveSetting('desk.addon', false)`); await sleep(400); const hooks = () => JSON.stringify(rj(SETF).hooks); ok(!/nudge/.test(hooks()) && /keep me/.test(hooks()), 'switched off, hooks: ' + hooks());
+    await R(`setView(tabs[active], 'chat')`); await sleep(200);
+    const pill = `tabs[active].chatEl.querySelector('.cnudge')`, box = `tabs[active].nbox`;
+    ok(await R(`!$('nudge') && ${pill}.hidden && tabs[active].nbtn.hidden`), 'button shown while the add-on is off');
+    await R(`saveSetting('desk.addon', true)`); await sleep(400); await R(`saveSetting('desk.addon', true)`); await sleep(400); // twice: never doubled
+    ok(hooks().split('/addon/nudge.py').length - 1 === 10 && /keep me/.test(hooks()), 'switched on, hooks: ' + hooks());
+    { const cmd = rj(SETF).hooks.PreToolUse.slice(-2)[0].hooks[0].command, box = path.join(os.homedir(), '.claude/state/nudge'), run = c => cp.spawnSync('/bin/sh', ['-c', c], { env: { HOME: os.homedir(), PATH: process.env.PATH }, input: JSON.stringify({ session_id: 'hooktest', hook_event_name: 'PreToolUse' }), encoding: 'utf8' });
+      fs.mkdirSync(box, { recursive: true }); fs.writeFileSync(path.join(box, 'hooktest'), 'GO FASTER'); const gone = run(cmd.replaceAll('nudge.py', 'gone.py')), r = run(cmd);
+      ok(r.status === 0 && /GO FASTER/.test(r.stdout), 'installed hook does not deliver: ' + r.stdout + r.stderr); ok(gone.status === 0, 'a missing add-on file would block tools: ' + gone.status); }
+    ok(await R(`tabs[active].nbtn.hidden && ${pill}.getBoundingClientRect().width > 40`), 'button not in the chat bar (or still up top)');
+    await R(`setView(tabs[active], 'term')`); await sleep(200); ok(await R(`tabs[active].nbtn.getBoundingClientRect().width > 40`), 'terminal view has no button'); await R(`setView(tabs[active], 'chat')`); await sleep(200);
+    const note = path.join(os.homedir(), '.claude', 'state', 'nudge', sid);
+    const rec = path.join(os.homedir(), '.claude', 'sessions', process.pid + '.json'); fs.mkdirSync(path.dirname(rec), { recursive: true });
+    fs.writeFileSync(rec, JSON.stringify({ pid: process.pid, sessionId: sid, status: 'busy', name: 'nudge flow' }));
+    const scr = () => R(`(() => { const b = tabs[active].term.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true); return s; })()`);
+    await R(`tabs[active].sessionId = '${sid}'; window.__st = statusOf; statusOf = () => 'busy'; window.__keys = []; window.__send = ipc.send.bind(ipc); ipc.send = (c, k, d) => { if (c === 'write') window.__keys.push(d); window.__send(c, k, d); }; tabs[active].chatEl.querySelector('.cnudge').click(); 0`); await until(`/Done: /.test((tabs[active].nbox && tabs[active].nbox.querySelector('.nsum') || {}).textContent || '')`);
+    ok(await R(`(() => { const b = tabs[active].nbox.getBoundingClientRect(), p = tabs[active].chatEl.querySelector('.cnudge').getBoundingClientRect(); return b.height > 0 && b.bottom <= p.top && tabs[active].el.contains(tabs[active].nbox) && Object.values(tabs).every(t => t === tabs[active] || !t.nbox); })()`), 'box is not in this session own pane, above its bar');
+    ok(await R(`(() => { const q = s => tabs[active].chatEl.querySelector(s).getBoundingClientRect(), n = q('.cnudge'), s = q('.csend'), x = q('.ccomp textarea'); return n.bottom <= s.top && Math.abs(n.right - s.right) < 2 && x.right <= n.left; })()`), 'nudge is not above the send button');
+    ok(!fs.existsSync(note), 'opening the box sent a note');
+    ok(await R(`/Done: .*\\nRunning: .*\\nStuck: /.test(tabs[active].nbox.querySelector('.nsum').textContent)`), 'no plain summary');
+    await R(`tabs[active].nbox.querySelector('.nsend').click(); 0`); await until(`/Waiting/.test(tabs[active].chatEl.querySelector('.cnudge').textContent) && /No transcript|Running now/.test(tabs[active].nbox.querySelector('pre').textContent)`);
+    ok(fs.existsSync(note), 'Speed up did not send');
+    ok(await R(`/Waiting/.test(tabs[active].chatEl.querySelector('.cnudge').textContent)`), 'button does not say waiting');
+    ok(/No transcript|Running now/.test(await R(`tabs[active].nbox.querySelector('pre').textContent`)), 'progress view empty');
+    await R(`tabs[active].nbox.querySelector('input').value = 'tiny hint'; tabs[active].nbox.querySelector('.nsend').click(); 0`); for (let i = 0; i < 200 && !(fs.existsSync(note) && fs.readFileSync(note, 'utf8').includes('tiny hint')); i++) await sleep(100);
+    ok(fs.readFileSync(note, 'utf8').includes('tiny hint'), 'hint not queued');
+    await until(`window.__keys.length > 0`); await sleep(1500); // then long enough to catch a second key
+    const keys = await R(`window.__keys`);
+    ok(keys.length === 1 && keys[0] === '\x02', 'expected only Ctrl+B, got ' + JSON.stringify(keys));
+    ok(!/GOT:|tiny hint/.test(await scr()), 'something was typed into the chat');
+    await R(`window.__keys.length = 0; window.__scan = scanTerm; scanTerm = t => { t.menu = { sel: 1, opts: ['Yes', 'No'] }; }; tabs[active].nbox.querySelector('.nsend').click(); 0`); await sleep(5500);
+    ok((await R(`window.__keys`)).length === 0, 'pressed a key while a question was showing');
+    const pause = `tabs[active].chatEl.querySelector('.cpause')`;
+    await R(`scanTerm = window.__scan; tabs[active].menu = null; window.__keys.length = 0; 0`);
+    ok(await R(`!!${pause} && ${pause}.getBoundingClientRect().width > 30 && ${pause}.getBoundingClientRect().bottom <= tabs[active].chatEl.querySelector('.csend').getBoundingClientRect().top`), 'no pause button in the chat bar');
+    fs.rmSync(note, { force: true }); await R(`${pause} && ${pause}.click(); 0`); await sleep(500);
+    const said = fs.existsSync(note) ? fs.readFileSync(note, 'utf8') : '';
+    ok(/Pause button/.test(said) && !/Hint from the user/.test(said), 'pause note not queued: ' + said.slice(0, 80));
+    ok(await R(`/Pausing/.test(${pause}.textContent) && !/Waiting/.test(tabs[active].chatEl.querySelector('[data-nudge]').textContent)`), 'pause and nudge labels mixed up');
+    ok((await R(`window.__keys`)).length === 0, 'pause pressed a key: ' + JSON.stringify(await R(`window.__keys`)));
+    // review finding: a pause pressed while Speed up is still sending must not be overwritten by it
+    fs.rmSync(note, { force: true }); await R(`tabs[active].nbox.querySelector('.nsend').click(); ${pause}.click(); 0`); await sleep(2500);
+    ok(/Pause button/.test(fs.readFileSync(note, 'utf8')), 'Speed up overwrote the pause');
+    // nudge.py drops notes older than 15 min: a waiting pause is kept fresh
+    fs.utimesSync(note, new Date(Date.now() - 20 * 60000), new Date(Date.now() - 20 * 60000)); await sleep(2600);
+    ok(Date.now() - fs.statSync(note).mtimeMs < 60000, 'waiting pause note went stale');
+    fs.rmSync(note, { force: true }); await R(`statusOf = () => 'idle'; ${pause}.click(); 0`); await sleep(500); ok(!fs.existsSync(note), 'paused an idle chat');
+    fs.writeFileSync(note, ''); // the cleanup below removes it
+    await R(`scanTerm = window.__scan; statusOf = window.__st; ipc.send = window.__send; tabs[active].menu = null; tabs[active].nbox.querySelector('.nclose').click(); 0`); ok(await R(`tabs[active].nbox.hidden`), 'box did not close');
+    await R(`saveSetting('desk.addon', false)`); await sleep(400); ok(!/nudge/.test(hooks()) && /keep me/.test(hooks()), 'hooks left behind: ' + hooks()); ok(await R(`${pill}.hidden`), 'button left behind');
+    fs.writeFileSync(SETF, before); fs.unlinkSync(note); fs.unlinkSync(rec);
   });
   await flow('45 enhance button: rewrites the box without sending, keeps text typed meanwhile, Settings switch hides it', async () => {
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const key = JSON.stringify(await R(`active`)), T = `tabs[${key}]`; await R(`setView(${T}, 'chat')`); await sleep(100);
-    await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await sleep(2500);
+    await R(`saveSetting('desk.enhance', true)`); await R(`saveSetting('desk.enhanceEngine', 'claude')`); await sleep(400); // an earlier flow may have picked GPT in Settings
+    // a plain send never shows a question box: questions come only after the Enhance button (H06)
+    await R(`window.__send = ipc.send; ipc.send = () => {}; ${T}.ta.value = 'plain rough draft'; chatSend(${T}, ${key}); ipc.send = window.__send; 0`); await sleep(400);
+    ok(await R(`!${T}.chatEl.querySelector('.cenote')`), 'a plain send showed a question box');
+    await R(`${T}.col.querySelectorAll('.cme').forEach(e => e.remove())`);
+    await R(`${T}.ta.value = 'rough draft'; ${T}.chatEl.querySelector('.cenh').click()`); await until(`!${T}.enhancing && ${T}.ta.value !== 'rough draft'`);
     ok(await R(`${T}.ta.value`) === 'BETTER PROMPT', 'box rewritten: ' + await R(`${T}.ta.value`));
     ok(await R(`${T}.col.querySelectorAll('.cme').length`) === 0, 'nothing sent');
-    await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await sleep(2500);
+    // its question stays after sending, and the answer is logged
+    const Q = `${T}.noteEl.querySelector('input')`;
+    await R(`window.__send = ipc.send; ipc.send = () => {}; chatSend(${T}, ${key}); ipc.send = window.__send; ${T}.col.querySelectorAll('.cme').forEach(e => e.remove())`);
+    ok(await R(`!!(${T}.noteEl && ${T}.noteEl.isConnected && ${Q})`), 'the question left with the send');
+    await R(`${Q}.value = 'the test run'`);
+    await R(`${T}.noteEl.querySelector('label').click(); ${Q}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    const saved = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude/state/enhance-answers.jsonl'), 'utf8').trim());
+    ok(saved.q === 'What proves it?' && saved.a === 'the test run' && saved.draft === 'rough draft', 'answer not logged: ' + JSON.stringify(saved));
+    ok(await R(`!${Q} && ${T}.noteEl.textContent.includes('Saved: the test run')`), 'answered question still open');
+    await R(`${T}.ta.value = 'second draft'; ${T}.chatEl.querySelector('.cenh').click(); ${T}.ta.value = 'changed my mind'`); await until(`!${T}.enhancing`);
     ok(await R(`${T}.ta.value`) === 'changed my mind', 'newer text kept');
     const shown = () => R(`getComputedStyle(${T}.chatEl.querySelector('.cenh')).display !== 'none'`);
     await R(`saveSetting('desk.enhance', false)`); await sleep(400); ok(!await shown(), 'switch off hides it');
     await R(`saveSetting('desk.enhance', true)`); await sleep(400); ok(await shown(), 'switch on shows it');
+    await R(`saveSetting('desk.enhanceEngine', 'gpt')`); await sleep(400); ok(await R(`ST.desk.enhanceEngine === 'gpt'`), 'engine not saved');
+    // a failing GPT call: the draft stays and the button says so (no codex login in the sandbox HOME)
+    await R(`${T}.ta.value = 'gpt draft'; ${T}.chatEl.querySelector('.cenh').click()`); await until(`!${T}.enhancing`);
+    ok(await R(`${T}.ta.value === 'gpt draft' && ${T}.chatEl.querySelector('.cenh').textContent === 'Enhance failed'`), 'failed GPT call changed the box or showed no error');
+    await sleep(4200); fs.mkdirSync(path.join(os.homedir(), '.codex'), { recursive: true }); fs.writeFileSync(path.join(os.homedir(), '.codex/auth.json'), '{}'); fs.writeFileSync(path.join(os.homedir(), 'codex-ok'), '');
+    await R(`${T}.chatEl.querySelector('.cenh').click()`); await until(`!${T}.enhancing`);
+    ok(await R(`${T}.ta.value`) === 'GPT BETTER', 'GPT rewrite not in the box: ' + await R(`${T}.chatEl.querySelector('.cenh').title`));
+    fs.rmSync(path.join(os.homedir(), '.codex'), { recursive: true }); fs.unlinkSync(path.join(os.homedir(), 'codex-ok'));
+    await R(`saveSetting('desk.enhanceEngine', 'claude')`); await sleep(400); ok(await R(`ST.desk.enhanceEngine === 'claude'`), 'engine not switched back');
     await R(`saveSetting('desk.enhanceNotes', false)`); await sleep(400); ok(await R(`ST.desk.enhanceNotes === false`), 'notes switch saved'); await R(`saveSetting('desk.enhanceNotes', true)`); await sleep(200);
     ok(await R(`(() => { const q = s => ${T}.chatEl.querySelector(s).getBoundingClientRect(); return q('.ccomp textarea').bottom <= q('.cenh').top && Math.abs((q('.cenh').top + q('.cenh').bottom) - (q('.csend').top + q('.csend').bottom)) < 8; })()`), 'buttons sit in their own row under the text, level with send');
     await R(`$('set').hidden = true`);
@@ -702,6 +885,30 @@ async function run() {
     const s = JSON.parse(await R(`JSON.stringify((() => { const t = tabs[${key}]; return { pasted: t.pasted.length, hid: t.dropsEl.hidden, thumb: !!t.col.querySelector('.cpend-imgs img') }; })())`));
     ok(s.pasted === 0 && s.hid && s.thumb, 'send: chip cleared, thumbnail in bubble ' + JSON.stringify(s));
   });
+  await flow('42b sent pictures stay in the chat with their text: dropped (no double bubble) and sent while Claude was busy', async () => {
+    fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
+    const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`);
+    const sid = '42424242-4242-4242-8242-000000000001', dir = path.join(os.homedir(), '.claude/projects/-pics'), f = path.join(dir, sid + '.jsonl'); fs.mkdirSync(dir, { recursive: true });
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data } };
+    const user = text => fs.appendFileSync(f, JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text }, img] } }) + '\n');
+    const queued = prompt => fs.appendFileSync(f, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt } }) + '\n');
+    const drop = typed => R(`(() => { const t = tabs[${key}]; t.ta.value = ''; dropPaths(['/tmp/a b.png']); t.ta.value = '${typed}'; chatSend(t, ${key}); })()`);
+    const bubbles = () => R(`(async () => { await pollChat(tabs[${key}]); return JSON.stringify([...tabs[${key}].col.querySelectorAll('.cme')].map(e => [e.classList.contains('pend'), e.childNodes[0] && e.childNodes[0].nodeType === 3 ? e.childNodes[0].textContent : '', e.querySelectorAll('img').length])); })()`).then(JSON.parse);
+    fs.writeFileSync(f, ''); await R(`tabs[${key}].sessionId = '${sid}'`);
+    await drop('dropped one'); user('[Image #1] dropped one');
+    let b = await bubbles(); ok(JSON.stringify(b) === JSON.stringify([[false, '[Image #1] dropped one', 1]]), 'dropped picture + text: ' + JSON.stringify(b));
+    await drop(''); user('[Image #2]');
+    b = await bubbles(); ok(b.length === 2 && !b[1][0] && b[1][2] === 1, 'dropped picture alone: ' + JSON.stringify(b));
+    queued([{ type: 'text', text: '[Image #3] while busy' }, img]); queued([img, { type: 'text', text: 'picture first' }]);
+    b = await bubbles(); ok(JSON.stringify(b.slice(2)) === JSON.stringify([[false, '[Image #3] while busy', 1], [false, 'picture first', 1]]), 'pictures sent mid-turn: ' + JSON.stringify(b));
+    await R(`tabs[${key}].chatSid = null`); const again = await bubbles(); ok(JSON.stringify(again) === JSON.stringify(b), 'gone after a re-read: ' + JSON.stringify(again));
+    await R(`(async () => { await pollImages(); })()`); await sleep(300); ok(await R(`tabs[${key}].imgs.length`) === 4, 'gallery should hold 4, has ' + await R(`tabs[${key}].imgs.length`));
+  });
+  await flow('43b your own looks file is applied and survives apart from the app', async () => {
+    const f = require('path').join(require('os').homedir(), '.claude-desk.css'); require('fs').writeFileSync(f, '#tip { letter-spacing: 3px; }');
+    await R(`myLooks()`); ok(await R(`getComputedStyle($('tip')).letterSpacing`) === '3px', 'own css not applied');
+    require('fs').unlinkSync(f); await R(`myLooks()`); ok(await R(`getComputedStyle($('tip')).letterSpacing`) !== '3px', 'removed css stayed');
+  });
   await flow('43 dictation language chip: Auto → EN → EL → Auto and the choice is saved', async () => {
     fs.writeFileSync(path.join(os.homedir(), 'probe'), ''); await R(`$('new').click()`); await sleep(1500); fs.unlinkSync(path.join(os.homedir(), 'probe'));
     const key = JSON.stringify(await R(`active`)); await R(`setView(tabs[${key}], 'chat')`); await sleep(100);
@@ -727,27 +934,80 @@ async function run() {
     await fire('f'); await type('needle'); await sleep(300); r = await st(); ok(/^\d+\/2$/.test(r.cnt), 'terminal find should see both needles incl. scrollback, got ' + r.cnt);
     await R(`closeFind(tabs[${key}])`);
   });
-  await flow('46 auto-handoff: first message reaches claude, new chat takes the old pane, old one closes only after the new one started', async () => {
-    const H = os.homedir(), mods = path.join(H, '.claude/hooks/mods'), state = path.join(H, '.claude/state');
-    fs.mkdirSync(mods, { recursive: true }); fs.mkdirSync(state, { recursive: true });
-    fs.writeFileSync(path.join(mods, 'handoff_guard.py'), ''); // "use" just has to exit 0
-    const file = path.join(H, 'h auto handoff.md'); fs.writeFileSync(file, 'x'.repeat(300));
-    const sid = '33333333-3333-4333-8333-000000000001', J = JSON.stringify;
-    await R(`$('new').click()`); await sleep(600); const old = await R(`active`);
-    await R(`tabs[${J(old)}].sessionId = ${J(sid)}; splitActive('x')`); await R(`$('new').click()`); await sleep(600); const other = await R(`active`);
-    await R(`{ const l = leaves(); l[0].k = ${J(old)}; l[1].k = ${J(other)}; applyLayout(); show(${J(other)}); }`); // leftovers from earlier flows must not take these panes
-    fs.writeFileSync(path.join(state, 'handoff-guard.json'), J({ [sid]: { file, ts: Date.now() / 1000, used: false, cwd: H } }));
-    const before = await R(`Object.keys(tabs)`);
-    await R(`handoffBusy = false; handoffLast = 0; autoHandoff()`); await sleep(1500);
-    const nk = (await R(`Object.keys(tabs)`)).find(k => !before.includes(k));
-    ok(nk, 'no continuation tab'); ok(await R(`!!tabs[${J(old)}]`), 'old chat closed before the new one started');
-    ok(await R(`leaves().some(l => l.k === ${J(nk)}) && leaves().some(l => l.k === ${J(other)})`), 'continuation pushed another chat off screen');
-    ok(await R(`active`) === other, 'continuation stole focus');
-    const argv = fs.readFileSync(path.join(H, 'argv'), 'utf8'), at = argv.lastIndexOf('[chat: ');
-    ok(at >= 0 && argv.indexOf('--remote-control', at) > at, 'first message sits after --remote-control, so claude eats it as a name');
-    await R(`tabs[${J(nk)}].sessionId = '44444444-4444-4444-8444-000000000001'; sessions.unshift({ id: tabs[${J(nk)}].sessionId, title: 'cont', cwd: ${J(H)}, empty: false, mtime: Date.now() }); handoffLast = 0; autoHandoff()`); await sleep(500);
-    ok(await R(`!tabs[${J(old)}] && !!tabs[${J(nk)}]`), 'old chat not closed after the new one started');
-    await R(`closeTab(${J(nk)}); closeTab(${J(other)})`);
+  await flow('50 terminal view: a click on a blue bit copies it, with Claude mouse tracking on; a question on screen copies nothing', async () => {
+    await R(`$('new').click()`); await sleep(600); const k = await R(`active`), T = `tabs[${JSON.stringify(k)}]`;
+    wc.send('data', k, '\x1b[?1000h\x1b[?1006h\x1b[H\x1b[2Jsee \x1b[38;2;177;185;249mnpm run build\x1b[39m now\r\n'); await sleep(400);
+    const at = col => R(`(() => { const r = ${T}.term.element.querySelector('.xterm-screen').getBoundingClientRect(); return { x: Math.round(r.left + r.width / ${T}.term.cols * ${col + 0.5}), y: Math.round(r.top + r.height / ${T}.term.rows / 2) }; })()`);
+    const click = async col => { const p = await at(col); wc.sendInputEvent({ type: 'mouseMove', ...p }); await sleep(150);
+      for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 }); await sleep(250); };
+    await R(`window.__got = []; window.__real = navigator.clipboard.writeText; navigator.clipboard.writeText = async s => { __got.push(s); }; 1`);
+    await click(1); ok(await R(`__got.length`) === 0, 'plain text was copied');
+    await click(8); ok(await R(`JSON.stringify(__got)`) === '["npm run build"]', 'blue bit not copied: ' + await R(`JSON.stringify(__got)`));
+    ok(await R(`!!${T}.el.querySelector('.copied')`), 'no "Copied" note');
+    await click(1); await R(`Object.defineProperty(${T}, 'menu', { configurable: true, get: () => ({ q: 'x', opts: [] }), set: () => {} }); __got = []; 1`); await click(8); ok(await R(`__got.length`) === 0, 'copied while a question was on screen');
+    await R(`navigator.clipboard.writeText = __real; 1; closeTab(${JSON.stringify(k)})`);
+  });
+  await flow('51 second window: one chat moves to it, keeps one size, typing works; bring back and close tidy up; saved layout untouched', async () => {
+    const H = os.homedir(), others = () => BrowserWindow.getAllWindows().filter(w => w !== win), split = () => R(`localStorage.getItem('split')`);
+    fs.writeFileSync(path.join(H, 'probe'), '1'); await R(`$('new').click()`); await sleep(900); fs.unlinkSync(path.join(H, 'probe'));
+    const k = await R(`active`), T = `tabs[${JSON.stringify(k)}]`, was = await split(), cols = await R(`${T}.term.cols`);
+    const text = (run, t) => run(`(() => { const b = ${t}.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true); return s; })()`);
+    await R(`popOut(${JSON.stringify(k)})`); await sleep(1500);
+    ok(others().length === 1, 'windows: ' + others().length); const p = others()[0]; if (!p) return; const P = js => p.webContents.executeJavaScript(js);
+    ok(!p.isVisible(), 'test window showed itself');
+    ok(await R(`!!${T}.el.querySelector('.popped') && ${T}.chatEl.inert`), 'main pane not covered');
+    const size0 = await P('[term.cols, term.rows].join()'); p.setContentSize(500, 320); await sleep(800);
+    // compared with its own earlier size: the main pane can be narrower than this window after the split-view flows
+    const size = await P('[term.cols, term.rows].join()'); ok(size !== '80,24' && size !== size0, 'pop-out did not fit its window: ' + size0 + ' -> ' + size);
+    await R(`applyLayout()`); await sleep(200); ok(await R(`[${T}.term.cols, ${T}.term.rows].join()`) === size, 'main terminal size differs from the pop-out');
+    await P(`term.input('ping\\r')`); await sleep(900);
+    const [c, r] = size.split(','), want = 'GOT:ping SIZE:' + r + ' ' + c;
+    ok((await text(P, 'term')).includes(want), 'pop-out got no reply at its size: ' + (await text(P, 'term')).slice(-200));
+    ok((await text(R, T + '.term')).includes(want), 'main copy of the screen missed the reply');
+    ok(await split() === was, 'saved layout changed');
+    // Cmd+A then Backspace in the second window clears its prompt box, as in the main terminal
+    wc.send('data', k, 'x'); await sleep(100);
+    await P(`new Promise(r => term.write('\\x1b[2J\\x1b[H──────────\\r\\n❯ abc\\r\\n──────────', r))`);
+    const key = async (keyCode, modifiers = []) => { p.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers }); p.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers }); await sleep(250); };
+    await P(`term.focus(); window.__sent = []; const __send = ipc.send.bind(ipc); ipc.send = (...a) => { if (a[0] === 'write') __sent.push(a[2]); return __send(...a); }; 1`);
+    await key('A', ['meta']); ok(await P('term.getSelection()') === 'abc', 'Cmd+A did not select the prompt: ' + await P('term.getSelection()'));
+    await key('Backspace'); ok(await P(`JSON.stringify(__sent)`) === JSON.stringify(['\x7f'.repeat(3) + '\x1b[3~'.repeat(3)]), 'Backspace did not clear it: ' + await P('JSON.stringify(__sent)'));
+    // a multi-line paste arrives as one bracketed paste, not one message per line
+    await P(`__sent = []; term.paste('one\\ntwo')`); await sleep(200);
+    ok(await P(`JSON.stringify(__sent)`) === JSON.stringify(['\x1b[200~one\rtwo\x1b[201~']), 'paste not bracketed: ' + await P('JSON.stringify(__sent)'));
+    // blue-click copy in the second window, and none while a numbered question is on screen
+    p.webContents.send('data', k, '\x1b[H\x1b[2Jsee \x1b[38;2;177;185;249mnpm run build\x1b[39m now\r\n'); await sleep(400);
+    await P(`window.__got = []; navigator.clipboard.writeText = async s => { __got.push(s); }; 1`);
+    const click = async () => { const at = await P(`(() => { const r = term.element.querySelector('.xterm-screen').getBoundingClientRect(); return { x: Math.round(r.left + r.width / term.cols * 8.5), y: Math.round(r.top + r.height / term.rows / 2) }; })()`);
+      p.webContents.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 }); await sleep(100); p.webContents.sendInputEvent({ type: 'mouseMove', ...at }); await sleep(150);
+      for (const type of ['mouseDown', 'mouseUp']) p.webContents.sendInputEvent({ type, ...at, button: 'left', clickCount: 1 }); await sleep(250); };
+    await click(); ok(await P('JSON.stringify(__got)') === '["npm run build"]', 'second window did not copy the blue bit: ' + await P('JSON.stringify(__got)'));
+    p.webContents.send('data', k, '\x1b[3;1H❯ 1. Yes'); await sleep(400); await P('term.clearSelection(); __got = []; 1');
+    await click(); ok(await P('__got.length') === 0, 'second window copied while a question was on screen');
+    await R(`${T}.popped.lastChild.click()`); await sleep(600);
+    ok(others().length === 0, 'Bring back left the window open'); ok(await R(`!${T}.el.querySelector('.popped') && !${T}.chatEl.inert && ${T}.term.cols === ${cols}`), 'main pane not restored');
+    // popping chat B while A is popped uncovers A; a main-window reload closes the second window
+    await R(`popOut(${JSON.stringify(k)})`); await sleep(900); await R(`$('new').click()`); await sleep(900); const k2 = await R(`active`), T2 = `tabs[${JSON.stringify(k2)}]`;
+    await R(`popOut(${JSON.stringify(k2)})`); await sleep(900);
+    ok(others().length === 1, 'two second windows: ' + others().length);
+    ok(await R(`!${T}.el.querySelector('.popped') && !${T}.chatEl.inert`), 'first chat stayed covered after popping another');
+    ok(await R(`!!${T2}.el.querySelector('.popped')`), 'second chat not covered');
+    await R(`closeTab(${JSON.stringify(k2)}); show(${JSON.stringify(k)})`); await sleep(400);
+    await R(`popOut(${JSON.stringify(k)})`); await sleep(900); await R(`closeTab(${JSON.stringify(k)})`); await sleep(400);
+    ok(others().length === 0, 'closing the chat left its window open');
+    await R(`$('new').click()`); await sleep(900); await R(`popOut(active)`); await sleep(900); ok(others().length === 1, 'no second window before the reload');
+    wc.reload(); await sleep(3000);
+    ok(others().length === 0, 'reloading the main window left the second window open');
+    ok(await R(`!document.querySelector('.popped') && !Object.values(tabs).some(t => t.chatEl.inert)`), 'a chat stayed covered after the reload');
+  });
+  await flow('52 the background helper dies: the second window closes, its tab is uncovered and says the session ended (keep last: it ends every sandbox session)', async () => {
+    const SOCK = require('./ptyd').SOCK; if (!SOCK.startsWith(os.homedir())) return ok(false, 'not the sandbox helper: ' + SOCK);
+    await R(`$('new').click()`); await sleep(900); const k = await R(`active`), T = `tabs[${JSON.stringify(k)}]`;
+    await R(`popOut(${JSON.stringify(k)})`); await sleep(900); ok(BrowserWindow.getAllWindows().length === 2, 'no second window');
+    require('net').connect(SOCK).end(JSON.stringify({ t: 'shutdown' }) + '\n'); await sleep(1500);
+    ok(BrowserWindow.getAllWindows().length === 1, 'second window left open on a dead session');
+    ok(await R(`!${T}.el.querySelector('.popped') && !${T}.chatEl.inert && !${T}.term.element.inert`), 'tab stayed covered');
+    ok(await R(`(() => { const b = ${T}.term.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true); return s.includes('session ended'); })()`), 'tab does not say the session ended');
   });
   for (const [n, s, e] of results) console.log(`${s.padEnd(10)} ${n}${e ? '\n           ' + e : ''}`);
   const bad = results.filter(r => r[1] === 'FAIL').length; console.log(`\n${results.length - bad - results.filter(r => r[1] === 'NOT_TESTED').length} pass, ${bad} fail`);
